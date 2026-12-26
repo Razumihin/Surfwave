@@ -1,21 +1,21 @@
-//! The surfer and surfboard on screen: skinned body, board with fins, leash and eyes.
+//! The surfer and surfboard on screen: the character made in Blender, board with fins, leash.
 use crate::Session;
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
-    mesh::{
-        Indices, PrimitiveTopology, VertexAttributeValues,
-        skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
-    },
+    gltf::GltfLoaderSettings,
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    world_serialization::WorldInstanceReady,
 };
-use surfwave_sim::{body, body_mesh, surfer::Surfer};
+use surfwave_sim::{actions::RIG, body};
 
 #[derive(Component)]
 struct Board;
 /// The rider's root: rides with the board, or tumbles free of it after a fall.
 #[derive(Component)]
 struct Rider;
+/// A bone of the character, by its place in the rig.
 #[derive(Component)]
 struct Bone(usize);
 #[derive(Component)]
@@ -32,6 +32,8 @@ const LENGTH: f32 = 1.85;
 const WIDTH: f32 = 0.49;
 const THICK: f32 = 0.060;
 const DECK: f32 = 0.055; // deck height above the riding surface
+/// Where the leash meets the ankle strap in the bind pose (`leash_cuff` in build_surfer.py).
+const CUFF: Vec3 = vec3(0.105, 0.137, 0.070);
 
 /// Half width along the board, t = 0 at the tail, 1 at the nose.
 fn outline(t: f32) -> f32 {
@@ -154,7 +156,7 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    assets: Res<AssetServer>,
 ) {
     // --- board ---
     let gloss = mats.add(StandardMaterial { perceptual_roughness: 0.22, reflectance: 0.5, clearcoat: 0.6, cull_mode: None, ..default() });
@@ -179,7 +181,7 @@ fn setup(
     commands.spawn((
         Board,
         Transform::default(),
-        Visibility::Hidden,
+        Visibility::Inherited,
         children![
             (Mesh3d(meshes.add(hull())), MeshMaterial3d(gloss.clone())),
             (Mesh3d(side_fin.clone()), MeshMaterial3d(gloss.clone()), fin_at(-0.118, 0.63, -0.10)),
@@ -189,60 +191,90 @@ fn setup(
         ],
     ));
 
-    // --- body ---
-    let s = body_mesh::build(0.0085);
-    let skin = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, s.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, s.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, s.colors)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(s.joints))
-        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, s.weights)
-        .with_inserted_indices(Indices::U32(s.indices));
-    let bind = body::bind();
-    let inverse: Vec<Mat4> = bind.iter().map(|p| Mat4::from_translation(-*p)).collect();
-    let wet = mats.add(StandardMaterial { perceptual_roughness: 0.62, reflectance: 0.35, ..default() });
-    let eye = mats.add(StandardMaterial { base_color: Color::srgb(0.03, 0.02, 0.02), perceptual_roughness: 0.1, ..default() });
-    let white = mats.add(StandardMaterial { base_color: Color::srgb(0.85, 0.83, 0.80), perceptual_roughness: 0.2, ..default() });
-    let (ball, iris) = (meshes.add(Sphere::new(0.0115)), meshes.add(Sphere::new(0.0068)));
-    let bones: Vec<Entity> = (0..body::BONES).map(|i| commands.spawn((Bone(i), Transform::from_translation(bind[i]), Visibility::Inherited)).id()).collect();
-    for x in [-0.0295f32, 0.0295] {
-        let at = vec3(x, 1.674, -0.0775) - bind[body::HEAD];
-        let whites = commands.spawn((Mesh3d(ball.clone()), MeshMaterial3d(white.clone()), Transform::from_translation(at))).id();
-        let pupil = commands.spawn((Mesh3d(iris.clone()), MeshMaterial3d(eye.clone()), Transform::from_translation(at + vec3(0.0, 0.0, -0.0062)))).id();
-        commands.entity(bones[body::HEAD]).add_children(&[whites, pupil]);
-    }
-    let body = commands.spawn((Mesh3d(meshes.add(skin)), MeshMaterial3d(wet), SkinnedMesh { inverse_bindposes: binds.add(SkinnedMeshInverseBindposes::from(inverse)), joints: bones.clone() }, NoFrustumCulling)).id();
-    commands.spawn((Rider, Transform::default(), Visibility::Hidden)).add_children(&bones).add_child(body);
+    // --- body: built by character/build_surfer.py ---
+    let surfer = assets
+        .load_builder()
+        .with_settings(|s: &mut GltfLoaderSettings| {
+            // kept in memory so that `dress` can add smaller copies of the textures
+            s.load_materials = RenderAssetUsages::all();
+            s.load_animations = false; // played by the simulation, see actions.rs
+            s.load_cameras = false;
+            s.load_lights = false;
+        })
+        .load(GltfAssetLabel::Scene(0).from_asset("surfer.glb"));
+    commands.spawn((Rider, WorldAssetRoot(surfer), Transform::default(), Visibility::Inherited)).observe(dress);
 }
 
-/// The board's world transform, resting on the water with its roll and trim.
-pub fn board_transform(s: &Session, b: &Surfer) -> Transform {
-    let (at, fwd, up) = b.deck(&s.surf.reef, s.surf.t);
-    let flat = Transform::default().looking_to(fwd.as_vec3(), up.as_vec3()).rotation;
-    // trim is mostly already in the way the hull sits; show a part of it
-    let rot = flat * Quat::from_rotation_z(b.roll as f32) * Quat::from_rotation_x(b.trim as f32 * 0.8);
-    // roll about the buried rail, so the board edges in rather than sinking through
-    let lift = up.as_vec3() * (0.05 * (b.roll as f32).sin().abs() - 0.022);
-    Transform::from_translation(at.as_vec3() + lift).with_rotation(rot)
+/// When the character has loaded: find its bones, never cull it, smooth its textures at a distance.
+fn dress(
+    ready: On<WorldInstanceReady>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    names: Query<&Name>,
+    skins: Query<&MeshMaterial3d<StandardMaterial>>,
+    mats: Res<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let mut done = vec![];
+    for e in children.iter_descendants(ready.entity) {
+        if let Some(i) = names.get(e).ok().and_then(|n| RIG.names.iter().position(|b| b == n.as_str())) {
+            commands.entity(e).insert(Bone(i));
+        }
+        let Ok(m) = skins.get(e) else { continue };
+        commands.entity(e).insert(NoFrustumCulling);
+        let Some(m) = mats.get(&m.0) else { continue };
+        for h in [&m.base_color_texture, &m.normal_map_texture, &m.metallic_roughness_texture, &m.occlusion_texture].into_iter().flatten() {
+            if !done.contains(&h.id()) {
+                done.push(h.id());
+                if let Some(mut im) = images.get_mut(h) {
+                    shrink(&mut im);
+                }
+            }
+        }
+    }
+}
+
+/// Add ever smaller copies of a picture, so it does not sparkle when the surfer is far away.
+fn shrink(im: &mut Image) {
+    let (mut w, mut h) = (im.width() as usize, im.height() as usize);
+    let Some(data) = im.data.as_mut().filter(|d| d.len() == w * h * 4) else { return };
+    let (mut from, mut levels) = (0, 1);
+    while w > 1 && h > 1 {
+        let (nw, nh) = (w / 2, h / 2);
+        let start = data.len();
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let at = |x: usize, y: usize| data[from + (y * w + x) * 4 + c] as u32;
+                    let sum = at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1);
+                    data.push(((sum + 2) / 4) as u8);
+                }
+            }
+        }
+        (from, w, h, levels) = (start, nw, nh, levels + 1);
+    }
+    im.texture_descriptor.mip_level_count = levels;
+    let mut s = bevy::image::ImageSamplerDescriptor::linear();
+    s.anisotropy_clamp = 8;
+    s.address_mode_u = bevy::image::ImageAddressMode::Repeat;
+    s.address_mode_v = bevy::image::ImageAddressMode::Repeat;
+    im.sampler = bevy::image::ImageSampler::Descriptor(s);
 }
 
 fn place(
     s: Res<Session>,
-    mut board: Single<(&mut Transform, &mut Visibility), (With<Board>, Without<Rider>, Without<Bone>)>,
-    mut rider: Single<(&mut Transform, &mut Visibility), (With<Rider>, Without<Board>, Without<Bone>)>,
+    mut board: Single<&mut Transform, (With<Board>, Without<Rider>, Without<Bone>)>,
+    mut rider: Single<&mut Transform, (With<Rider>, Without<Board>, Without<Bone>)>,
     mut bones: Query<(&Bone, &mut Transform), (Without<Board>, Without<Rider>)>,
     leash: Single<&Leash>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let Some(b) = &s.surf.surfer else {
-        (*board.1, *rider.1) = (Visibility::Hidden, Visibility::Hidden);
-        return;
-    };
-    (*board.1, *rider.1) = (Visibility::Visible, Visibility::Visible);
-    let deck = board_transform(&s, b);
-    *board.0 = deck;
-    let pose = body::pose(&body::Feel::from(b, deck.rotation));
-    *rider.0 = match &b.fall {
+    let b = &s.surf.surfer;
+    let (at, rot) = s.surf.board;
+    let deck = Transform::from_translation(at).with_rotation(rot);
+    **board = deck;
+    let pose = &s.surf.body.pose;
+    **rider = match &b.fall {
         None => deck.mul_transform(Transform::from_xyz(0.0, DECK - 0.03, 0.0)),
         Some(f) => {
             // spin about the hips
@@ -250,12 +282,21 @@ fn place(
             Transform::from_translation(f.pos.as_vec3() - spin * pose[body::PELVIS].pos).with_rotation(spin)
         }
     };
+    let joints = s.surf.body.skeleton();
     for (bone, mut t) in &mut bones {
-        let j = pose[bone.0];
-        *t = Transform::from_translation(j.pos).with_rotation(j.rot);
+        let j = joints[bone.0];
+        *t = if bone.0 == 0 {
+            Transform::from_translation(j.pos).with_rotation(j.rot)
+        } else {
+            let up = joints[RIG.parent[bone.0]];
+            let back = up.rot.inverse();
+            Transform::from_translation(back * (j.pos - up.pos)).with_rotation(back * j.rot)
+        };
     }
-    // leash from the tail to the back ankle, in board space
-    let ankle = deck.compute_affine().inverse().transform_point3(rider.0.transform_point(pose[body::FOOT[1]].pos));
+    // leash from the tail to the swivel at the back of the ankle strap, in board space
+    let shin = pose[body::SHIN[1]];
+    let swivel = shin.pos + shin.rot * (CUFF - body::bind()[body::SHIN[1]]);
+    let ankle = deck.compute_affine().inverse().transform_point3(rider.transform_point(swivel));
     let plug = vec3(0.0, 0.075, 0.86);
     let slack = (1.0 - plug.distance(ankle) / 1.9).max(0.0) * 0.38;
     if let Some(mut m) = meshes.get_mut(&leash.0) {

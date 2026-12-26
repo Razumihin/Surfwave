@@ -147,7 +147,7 @@ impl Layer {
         for q in 0..N * N {
             self.rise[q] = self.work[q].0;
             let e = (self.eta[q] + dt * self.rise[q]) * (1.0 - (dt * 9.0 * self.calm[q]).min(0.9));
-            self.eta[q] = if e.abs() > 0.3 { e.signum() * (0.3 + 0.15 * ((e.abs() - 0.3) / 0.15).tanh()) } else { e };
+            self.eta[q] = if e.abs() > 0.16 { e.signum() * (0.16 + 0.12 * ((e.abs() - 0.16) / 0.12).tanh()) } else { e };
         }
     }
 

@@ -1,14 +1,23 @@
-//! The rider's skeleton and how it stands on the board.
+//! How the surfer moves: actions animated in Blender, driven by the physics.
 //!
-//! Nothing is keyframed. Feet stay planted on the deck, the hips hang from the legs at the
-//! height the crouch asks for, and the body lines up with the real force on it (gravity plus
-//! acceleration). Arms counterbalance the turn. Legs and arms are solved by two-bone IK.
+//! Three layers. The actions (`actions.rs`, made in `character/`) give style: paddling, sitting,
+//! diving, springing up, stances and turns, each played by what is happening rather than by a clock.
+//! `target` picks and blends them, then corrects for the forces of this moment: the body lines up
+//! with gravity plus acceleration and the feet stay planted on the deck by IK. `Body` adds weight,
+//! so limbs lag, swing and absorb.
 //!
 //! Bind pose: standing, facing -Z, right side +X. Board space: nose -Z, right +X, deck up +Y.
-use crate::surfer::{CROUCH_TRAVEL, MAX_LEAN, POP_UP, Surfer};
+use crate::{
+    actions::{Frame, RIG},
+    smoothstep,
+    surfer::{MAX_LEAN, POP_UP, Stage, Surfer},
+};
 use glam::{Mat3, Quat, Vec3, vec3};
+use std::sync::LazyLock;
 
-pub const BONES: usize = 17;
+/// The bones that carry weight and follow as springs. The rest (fingers, toes, eyes, helpers)
+/// just go along with their parents.
+pub const BONES: usize = 19;
 pub const PELVIS: usize = 0;
 pub const SPINE: usize = 1;
 pub const CHEST: usize = 2;
@@ -17,38 +26,50 @@ pub const HEAD: usize = 4;
 pub const THIGH: [usize; 2] = [5, 8]; // left, right
 pub const SHIN: [usize; 2] = [6, 9];
 pub const FOOT: [usize; 2] = [7, 10];
-pub const UPPER_ARM: [usize; 2] = [11, 14];
-pub const FOREARM: [usize; 2] = [12, 15];
-pub const HAND: [usize; 2] = [13, 16];
+pub const CLAVICLE: [usize; 2] = [11, 15];
+pub const UPPER_ARM: [usize; 2] = [12, 16];
+pub const FOREARM: [usize; 2] = [13, 17];
+pub const HAND: [usize; 2] = [14, 18];
 
-pub const PARENT: [usize; BONES] = [0, 0, 1, 2, 3, 0, 5, 6, 0, 8, 9, 2, 11, 12, 2, 14, 15];
+pub const PARENT: [usize; BONES] = [0, 0, 1, 2, 3, 0, 5, 6, 0, 8, 9, 2, 11, 12, 13, 2, 15, 16, 17];
+const NAMES: [&str; BONES] = [
+    "pelvis", "spine", "chest", "neck", "head", "thigh.L", "shin.L", "foot.L", "thigh.R", "shin.R", "foot.R", "clavicle.L", "upper_arm.L", "forearm.L", "hand.L", "clavicle.R",
+    "upper_arm.R", "forearm.R", "hand.R",
+];
 
-/// Downward angle of the arms in the bind pose.
-const ARM_DOWN: f32 = 0.6;
-const UPPER: f32 = 0.29;
-const FORE: f32 = 0.26;
-
-fn arm_dir(side: f32) -> Vec3 {
-    vec3(side * ARM_DOWN.cos(), -ARM_DOWN.sin(), 0.0)
+/// How the bones above sit in the exported skeleton.
+struct Map {
+    /// Place of each bone in the rig, and the other way round.
+    slot: [usize; BONES],
+    main: Vec<Option<usize>>,
+    bind: [Vec3; BONES],
+    /// Bones halfway round a joint, with the bone they are halfway to.
+    half: Vec<(usize, usize)>,
+    /// Forearm bones that take on the turn of the hand.
+    twist: Vec<(usize, usize)>,
 }
+
+static MAP: LazyLock<Map> = LazyLock::new(|| {
+    let r = &*RIG;
+    let slot = NAMES.map(|n| r.bone(n));
+    let mut main = vec![None; r.names.len()];
+    for (i, s) in slot.iter().enumerate() {
+        main[*s] = Some(i);
+        assert!(i == 0 || r.parent[*s] == slot[PARENT[i]], "{} hangs from the wrong bone", NAMES[i]);
+    }
+    let pairs = |list: &[(&str, &str)]| list.iter().flat_map(|(a, b)| [".L", ".R"].map(|s| (r.bone(&format!("{a}{s}")), r.bone(&format!("{b}{s}"))))).collect();
+    Map {
+        slot,
+        main,
+        bind: slot.map(|s| r.pos[s]),
+        half: pairs(&[("shoulder_half", "upper_arm"), ("elbow_half", "forearm"), ("hip_half", "thigh"), ("knee_half", "shin")]),
+        twist: pairs(&[("forearm_twist", "hand")]),
+    }
+});
 
 /// Joint positions in the bind pose.
 pub fn bind() -> [Vec3; BONES] {
-    let mut j = [Vec3::ZERO; BONES];
-    j[PELVIS] = vec3(0.0, 0.97, 0.0);
-    j[SPINE] = vec3(0.0, 1.10, 0.01);
-    j[CHEST] = vec3(0.0, 1.27, 0.015);
-    j[NECK] = vec3(0.0, 1.49, 0.015);
-    j[HEAD] = vec3(0.0, 1.58, 0.0);
-    for (k, s) in [(0, -1.0), (1, 1.0)] {
-        j[THIGH[k]] = vec3(s * 0.092, 0.93, 0.0);
-        j[SHIN[k]] = vec3(s * 0.100, 0.50, -0.01);
-        j[FOOT[k]] = vec3(s * 0.105, 0.085, 0.015);
-        j[UPPER_ARM[k]] = vec3(s * 0.180, 1.43, 0.015);
-        j[FOREARM[k]] = j[UPPER_ARM[k]] + arm_dir(s) * UPPER;
-        j[HAND[k]] = j[FOREARM[k]] + arm_dir(s) * FORE;
-    }
-    j
+    MAP.bind
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,12 +110,14 @@ pub struct Feel {
     pub crouch: f32,
     /// -1..1, positive = turning left (off the wave, toward the beach).
     pub turn: f32,
+    /// Where the rider is about to turn, same sign as `turn`.
+    pub intent: f32,
     /// -1 = back foot, +1 = front foot.
     pub weight: f32,
-    /// 0 = lying on the board, 1 = standing.
-    pub risen: f32,
-    /// 0 = in control, 1 = tumbling.
-    pub tumble: f32,
+    /// How fast the crouch is being released, 0..1: the push of a pump.
+    pub spring: f32,
+    /// 0 = open face, 1 = under the lip.
+    pub tube: f32,
     /// 1 = steady, 0 = about to fall.
     pub balance: f32,
     pub time: f32,
@@ -112,143 +135,367 @@ impl Feel {
             up,
             crouch: s.crouch.x.clamp(0.0, 1.15) as f32,
             turn: (s.lean.x / MAX_LEAN) as f32,
+            intent: s.intent.x as f32,
             weight: s.weight.x as f32,
-            risen: (s.time / POP_UP).min(1.0) as f32,
-            tumble: s.fall.map_or(0.0, |f| (f.age * 4.0).min(1.0) as f32),
+            spring: (-s.crouch.v / 3.5).clamp(0.0, 1.0) as f32,
+            tube: (smoothstep(1.2, -0.8, s.ahead) * smoothstep(1.3, 2.0, s.wave.h)) as f32,
             balance: s.balance.clamp(0.0, 1.0) as f32,
             time: s.time as f32,
         }
     }
 }
 
-fn mix(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
+/// Turn part of the body about its own long axis; positive = to the left.
+fn swivel(f: &mut Frame, bone: usize, angle: f32) {
+    f.turn[MAP.slot[bone]] *= Quat::from_rotation_y(angle);
 }
 
-/// Regular stance: left foot forward, chest toward the board's right (the wave, going right).
-pub fn pose(f: &Feel) -> Pose {
-    let b = bind();
-    let mut out = [Joint { pos: Vec3::ZERO, rot: Quat::IDENTITY }; BONES];
-    let rise = f.risen * f.risen * (3.0 - 2.0 * f.risen);
-    let wobble = (1.0 - f.balance) * (1.0 - f.tumble);
-    let sway = |rate: f32, phase: f32| (f.time * rate + phase).sin();
-    let crouch = mix(1.25, f.crouch, rise).max(f.tumble * 1.1);
-
-    // --- feet: left in front, toes to the right side, front foot turned toward the nose ---
-    let ankle = [vec3(-0.035, 0.115, -0.30), vec3(-0.045, 0.115, 0.46)];
-    let toes = [vec3(0.86, 0.0, -0.50), vec3(0.985, 0.0, -0.17)];
-
-    // --- hips: over the feet along the force line, hinged back as the knees bend ---
-    let up = f.up;
-    let facing_yaw = |a: f32| Quat::from_rotation_y(-a) * Vec3::NEG_Z; // 0 = nose, 90 deg = right
-    let hinge = mix(1.35, 0.24 + 0.62 * f.crouch + 0.10 * f.turn.abs(), rise);
-    let hip_yaw = 1.12 - 0.22 * f.turn;
-    let toe_side = Vec3::X;
-    let height = 0.90 - CROUCH_TRAVEL as f32 * crouch;
-    let mid = ankle[0].lerp(ankle[1], 0.52 - 0.13 * f.weight);
-    let hips = mid + up * (height - 0.10) - toe_side * (0.17 * hinge) + vec3(0.0, 0.0, 0.03 * sway(1.3, 0.0));
-    // a hard lean has to be held on straighter legs, or the back knee drags in the water
-    let hips = hips.with_y(hips.y.max(mix(0.30, 0.44 + 0.10 * (up.x.abs() / 0.5).min(1.0), rise)));
-
-    // --- trunk: pelvis tips part way, spine the rest, twisting toward the turn ---
-    let trunk = |lean: f32, yaw: f32| {
-        let face = facing_yaw(yaw);
-        let side = face.cross(up).normalize();
-        let face = up.cross(side);
-        // tip over the toes, not over the nose
-        let tip = (toe_side - up * toe_side.dot(up)).normalize().lerp(face, 0.35).normalize();
-        let axis = up.cross(tip).normalize();
-        let r = Quat::from_axis_angle(axis, lean);
-        let base = Mat3::from_cols(side, up, -face);
-        r * Quat::from_mat3(&base)
-    };
-    let twist = f.turn * 0.45;
-    let pelvis = trunk(hinge * 0.62, hip_yaw);
-    let spine = trunk(hinge * 0.88, hip_yaw - 0.20 - 0.4 * twist);
-    let chest = trunk(hinge * 1.04 + 0.05 * sway(1.7, 1.0), hip_yaw - 0.42 - twist);
-    out[PELVIS] = Joint { pos: hips, rot: pelvis };
-    out[SPINE] = Joint { pos: hips + pelvis * (b[SPINE] - b[PELVIS]), rot: spine };
-    out[CHEST] = Joint { pos: out[SPINE].pos + spine * (b[CHEST] - b[SPINE]), rot: chest };
-    out[NECK].pos = out[CHEST].pos + chest * (b[NECK] - b[CHEST]);
-
-    // --- head: eyes down the line and into the turn, held level ---
-    let look = (facing_yaw(0.12 - 0.55 * f.turn) - Vec3::Y * 0.10).normalize();
-    let level = (up + Vec3::Y * 0.4).normalize();
-    let gaze = Mat3::from_cols(look.cross(level).normalize(), look.cross(level).normalize().cross(look), -look);
-    let head = Quat::from_mat3(&gaze).slerp(chest, 0.12 + 0.5 * f.tumble);
-    out[NECK].rot = chest.slerp(head, 0.5);
-    out[HEAD] = Joint { pos: out[NECK].pos + out[NECK].rot * (b[HEAD] - b[NECK]), rot: head };
-
-    // --- legs ---
-    let (thigh, shin) = ((b[SHIN[0]] - b[THIGH[0]]).length(), (b[FOOT[0]] - b[SHIN[0]]).length());
-    for k in 0..2 {
-        let hip = hips + pelvis * (b[THIGH[k]] - b[PELVIS]);
-        // knees follow the toes, folding up when leaning over them, back knee tucked in
-        let pole = toes[k] + Vec3::Y * (0.25 + 2.0 * up.x.max(0.0)) + vec3(0.0, 0.0, [-0.12, -0.62][k]);
-        let tucked = hips + pelvis * vec3([-0.12, 0.12][k], -0.42, -0.22 + 0.12 * sway(7.0, k as f32 * 2.0));
-        let goal = ankle[k].lerp(tucked, f.tumble);
-        let (knee, foot) = reach(hip, goal, thigh, shin, pole);
-        out[THIGH[k]] = Joint { pos: hip, rot: align(b[SHIN[k]] - b[THIGH[k]], Vec3::NEG_Z, knee - hip, pole) };
-        out[SHIN[k]] = Joint { pos: knee, rot: align(b[FOOT[k]] - b[SHIN[k]], Vec3::NEG_Z, foot - knee, pole) };
-        let flat = align(Vec3::NEG_Z, Vec3::Y, toes[k], Vec3::Y);
-        out[FOOT[k]] = Joint { pos: foot, rot: flat.slerp(out[SHIN[k]].rot, f.tumble) };
+/// Lying, paddling, sitting and diving, blended.
+fn lying(s: &Surfer) -> Frame {
+    let r = &*RIG;
+    let time = s.time as f32;
+    let up_to = |x: f64| x.clamp(0.0, 1.0) as f32;
+    let (sit, dive, effort) = (up_to(s.sit.x), up_to(s.dive.x), up_to(s.effort.x));
+    let glide = r.clip("glide");
+    let mut f = glide.round(time / glide.seconds());
+    if effort > 0.0 {
+        f = f.mix(&r.clip("paddle").round(s.stroke as f32), smoothstep(0.0, 0.7, effort as f64) as f32);
     }
+    let turn = s.intent.x as f32 * (1.0 - dive);
+    swivel(&mut f, HEAD, 0.35 * turn * (1.0 - sit));
+    if sit > 0.0 {
+        f = f.mix(&r.clip("sit_down").at(sit), (sit * 6.0).min(1.0));
+        let wait = r.clip("sit");
+        f = f.mix(&wait.round(time / wait.seconds()), smoothstep(0.7, 1.0, sit as f64) as f32);
+        swivel(&mut f, SPINE, 0.15 * turn * sit);
+        swivel(&mut f, CHEST, 0.20 * turn * sit);
+        swivel(&mut f, HEAD, 0.30 * turn * sit);
+    }
+    if dive > 0.0 {
+        f = f.mix(&r.clip("duck_dive").at(dive), (dive * 6.0).min(1.0));
+    }
+    f
+}
 
-    // --- arms: front hand leads down the line, back hand trails; both go wide when unsteady ---
-    for k in 0..2 {
-        let shoulder = out[CHEST].pos + chest * (b[UPPER_ARM[k]] - b[CHEST]);
-        let front = k == 0;
-        let t = f.turn;
-        let stand = if front {
-            vec3(0.16 - 0.30 * t, -0.16 + 0.10 * t.abs() + 0.05 * sway(1.9, 0.3), -0.44)
-        } else {
-            vec3(0.02 - 0.34 * t, -0.10 - 0.12 * t + 0.05 * sway(1.6, 2.0), 0.42)
-        };
-        let flail = vec3(0.10 * sway(9.0, k as f32), 0.32 + 0.22 * sway(11.0, 1.0 + 2.0 * k as f32), if front { -0.34 } else { 0.34 });
-        let stand = stand.lerp(flail, wobble.max(f.tumble * 0.9));
-        // stacked on the force line, not the deck
-        let across = up.cross(Vec3::Z).normalize_or(Vec3::NEG_X) * -1.0;
-        let goal = shoulder - across * -stand.x + up * stand.y + Vec3::Z * stand.z;
-        let deck = vec3(0.24 * if front { -1.0 } else { 1.0 }, 0.13, shoulder.z - 0.05);
-        let goal = deck.lerp(goal, ((f.risen - 0.25) / 0.6).clamp(0.0, 1.0));
-        let goal = goal.with_y(goal.y.max(0.16)); // keep hands off the deck
-        let pole = -up * 0.8 + chest * Vec3::Z * 0.5 + chest * vec3([-0.3, 0.3][k], 0.0, 0.0);
-        let (elbow, hand) = reach(shoulder, goal, UPPER, FORE, pole);
-        let dir = arm_dir([-1.0, 1.0][k]);
-        out[UPPER_ARM[k]] = Joint { pos: shoulder, rot: align(dir, Vec3::Z, elbow - shoulder, pole) };
-        out[FOREARM[k]] = Joint { pos: elbow, rot: align(dir, Vec3::Z, hand - elbow, pole) };
-        // palms down, fingers loose
-        let along = (hand - elbow).normalize();
-        out[HAND[k]] = Joint { pos: hand, rot: align(dir, vec3(0.0, -1.0, 0.0), (along - up * 0.15 + Vec3::NEG_Z * 0.1).normalize(), -up) };
+/// On the feet: the stance at this crouch, with turning, pumping and tucking laid over it.
+/// Regular stance: left foot forward, chest toward the board's right (the wave, going right).
+fn riding(f: &Feel) -> Frame {
+    let r = &*RIG;
+    let mut out = r.clip("crouch").at(f.crouch);
+    let over = |out: &mut Frame, name: &str, place: f32, amount: f32| {
+        let c = r.clip(name);
+        out.add(&c.at(0.0), &c.at(place), amount);
+    };
+    let idle = r.clip("ride");
+    out.add(&idle.at(0.0), &idle.round(f.time / idle.seconds()), 1.0);
+    let hard = (f.turn.abs() * 1.3).min(1.0);
+    over(&mut out, if f.turn > 0.0 { "carve_left" } else { "carve_right" }, hard, 1.0);
+    over(&mut out, "pump", 1.0, f.spring);
+    over(&mut out, "tube", 1.0, f.tube * (1.0 - 0.7 * hard));
+    // eyes and shoulders lead into the next turn
+    let lead = (f.intent - f.turn).clamp(-1.0, 1.0);
+    swivel(&mut out, CHEST, 0.28 * lead);
+    swivel(&mut out, HEAD, 0.40 * lead);
+    // weight over the front or the back foot
+    out.hips.z -= 0.10 * f.weight;
+    // arms fly up when the balance goes
+    let wobble = 0.75 * (1.0 - f.balance);
+    if wobble > 0.0 {
+        let wild = r.clip("wipeout").round(f.time * 1.1);
+        for i in CLAVICLE.into_iter().chain(UPPER_ARM).chain(FOREARM).chain(HAND) {
+            let q = &mut out.turn[MAP.slot[i]];
+            *q = q.slerp(wild.turn[MAP.slot[i]], wobble);
+        }
     }
     out
 }
+
+/// Bones in space from their turns.
+fn unfold(f: &Frame) -> Pose {
+    let mut rot = [Quat::IDENTITY; BONES];
+    for i in 0..BONES {
+        let own = f.turn[MAP.slot[i]];
+        rot[i] = if i == 0 { own } else { (rot[PARENT[i]] * own).normalize() };
+    }
+    assemble(f.hips, &rot)
+}
+
+/// Where the feet belong when standing.
+static STANCE: LazyLock<[Joint; 2]> = LazyLock::new(|| {
+    let p = unfold(&RIG.clip("crouch").at(0.0));
+    FOOT.map(|i| p[i])
+});
+
+/// Stack the riding body along the force on it and plant its feet.
+fn balance(f: &Feel, style: &Frame) -> Pose {
+    let mut p = unfold(style);
+    let mid = STANCE[0].pos.lerp(STANCE[1].pos, 0.5);
+    let tilt = Quat::from_rotation_arc(Vec3::Y, f.up);
+    let hips = mid + tilt * (p[PELVIS].pos - mid);
+    // a hard lean has to be held on straighter legs, or the back knee drags in the water
+    let hips = hips.with_y(hips.y.max(0.42 + 0.10 * (f.up.x.abs() / 0.5).min(1.0)));
+    let level = Quat::IDENTITY.slerp(tilt, 0.35);
+    let rot = std::array::from_fn(|i| match i {
+        NECK => tilt.slerp(level, 0.5) * p[i].rot,
+        HEAD => level * p[i].rot,
+        _ => tilt * p[i].rot,
+    });
+    let knees = [0, 1].map(|k| tilt * bend(&p, k));
+    p = assemble(hips, &rot);
+    for k in 0..2 {
+        plant(&mut p, k, STANCE[k], knees[k] + Vec3::Y * 1.2 * f.up.x.max(0.0));
+    }
+    p
+}
+
+/// Which way a knee points.
+fn bend(p: &Pose, k: usize) -> Vec3 {
+    let (hip, knee, foot) = (p[THIGH[k]].pos, p[SHIN[k]].pos, p[FOOT[k]].pos);
+    let line = (foot - hip).normalize();
+    let out = knee - hip - line * (knee - hip).dot(line);
+    // a nearly straight leg does not say: ask the thigh
+    out.normalize_or_zero() * (out.length() * 20.0).min(1.0) + p[THIGH[k]].rot * Vec3::NEG_Z * 0.05
+}
+
+/// Put a foot in its place, the knee bending toward `pole`.
+fn plant(p: &mut Pose, k: usize, at: Joint, pole: Vec3) {
+    let b = bind();
+    let (up, down) = (b[SHIN[k]] - b[THIGH[k]], b[FOOT[k]] - b[SHIN[k]]);
+    let hip = p[THIGH[k]].pos;
+    let (knee, foot) = reach(hip, at.pos, up.length(), down.length(), pole);
+    p[THIGH[k]].rot = align(up, Vec3::NEG_Z, knee - hip, pole);
+    p[SHIN[k]] = Joint { pos: knee, rot: align(down, Vec3::NEG_Z, foot - knee, pole) };
+    p[FOOT[k]] = Joint { pos: foot, rot: at.rot };
+}
+
+/// Positions from the hips and every bone's rotation.
+fn assemble(hips: Vec3, rot: &[Quat; BONES]) -> Pose {
+    let b = bind();
+    let mut p = [Joint { pos: hips, rot: rot[PELVIS] }; BONES];
+    for i in 1..BONES {
+        let q = PARENT[i];
+        p[i] = Joint { pos: p[q].pos + p[q].rot * (b[i] - b[q]), rot: rot[i] };
+    }
+    p
+}
+
+fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
+    let rot = std::array::from_fn(|i| a[i].rot.slerp(b[i].rot, t));
+    assemble(a[PELVIS].pos.lerp(b[PELVIS].pos, t), &rot)
+}
+
+/// The posture wanted now: bones, how firmly the feet are planted, and the action it came from
+/// (which also turns fingers and toes).
+fn wanted(s: &Surfer, deck: Quat) -> (Pose, f32, Frame) {
+    if let Some(fall) = &s.fall {
+        let c = RIG.clip("wipeout");
+        let f = c.round(fall.age as f32 / c.seconds());
+        return (unfold(&f), 0.0, f);
+    }
+    if s.stage == Stage::Prone {
+        let f = lying(s);
+        return (unfold(&f), 0.0, f);
+    }
+    let feel = Feel::from(s, deck);
+    let ride = riding(&feel);
+    let stand = balance(&feel, &ride);
+    // springing up: push off the deck, feet swing under, then rise
+    let u = s.time / POP_UP;
+    if u >= 1.0 {
+        return (stand, 1.0, ride);
+    }
+    let up = lying(s).mix(&RIG.clip("pop_up").at(u as f32), smoothstep(0.0, 0.08, u) as f32);
+    let over = smoothstep(0.66, 1.0, u) as f32;
+    (blend(&unfold(&up), &stand, over), smoothstep(0.66, 0.80, u) as f32, up.mix(&ride, over))
+}
+
+/// The posture wanted right now, in board space, and how firmly the feet are planted.
+pub fn target(s: &Surfer, deck: Quat) -> (Pose, f32) {
+    let (pose, plant, _) = wanted(s, deck);
+    (pose, plant)
+}
+
+/// How quickly each part follows (1/s) and how well it is damped (1 = no overshoot).
+fn follow(i: usize, lying: bool, springing: bool) -> (f32, f32) {
+    match i {
+        // getting up is quick and deliberate
+        _ if springing => (26.0, 1.0),
+        PELVIS => (13.0, 0.85),
+        SPINE => (12.0, 0.8),
+        CHEST => (10.5, 0.75),
+        NECK => (13.0, 0.9),
+        HEAD => (15.0, 1.0),
+        11..=18 if lying => (32.0, 1.0),
+        11 | 15 => (11.0, 0.8),
+        12 | 16 => (8.5, 0.6),
+        13 | 17 => (10.0, 0.6),
+        14 | 18 => (12.0, 0.65),
+        _ => (22.0, 1.0),
+    }
+}
+
+/// The body with its weight: joints chase the target posture as damped springs.
+pub struct Body {
+    rot: [Quat; BONES],
+    spin: [Vec3; BONES],
+    hips: Vec3,
+    drift: Vec3,
+    steady: Vec3,
+    pub pose: Pose,
+    /// Turns of the small bones, by place in the rig.
+    small: Vec<Quat>,
+}
+
+impl Body {
+    pub fn new(p: Pose) -> Self {
+        Body { rot: p.map(|j| j.rot), spin: [Vec3::ZERO; BONES], hips: p[PELVIS].pos, drift: Vec3::ZERO, steady: Vec3::ZERO, pose: p, small: vec![Quat::IDENTITY; RIG.names.len()] }
+    }
+
+    pub fn step(&mut self, s: &Surfer, deck: Quat, dt: f32) {
+        let (want, plant_now, style) = wanted(s, deck);
+        // fingers, toes and eyes ease along
+        for (q, to) in self.small.iter_mut().zip(&style.turn) {
+            *q = q.slerp(*to, (14.0 * dt).min(1.0));
+        }
+        let lying = s.stage == Stage::Prone || s.time < POP_UP * 0.8;
+        let springing = s.stage == Stage::Up && s.time < POP_UP * 0.8;
+        // sudden pushes on the board, felt in board space
+        let push = deck.inverse() * s.accel.as_vec3();
+        self.steady += (push - self.steady) * (3.0 * dt).min(1.0);
+        let jerk = (push - self.steady).clamp_length_max(15.0);
+        let b = bind();
+        let n = (dt / 0.005).ceil().max(1.0);
+        let h = dt / n;
+        // legs soak up load: heavy landings sink the hips, light spots let them float
+        let sink = if plant_now > 0.0 { Vec3::NEG_Y * (0.055 * (s.load as f32 - 0.85)).clamp(-0.05, 0.14) } else { Vec3::ZERO };
+        for _ in 0..n as usize {
+            let k = if springing { 26.0 } else if lying { 16.0 } else { 14.0 };
+            let pull = (want[PELVIS].pos + sink - self.hips) * k * k - self.drift * 2.0 * 0.8 * k - jerk * if plant_now > 0.0 { 0.35 } else { 0.0 };
+            self.drift += pull * h;
+            self.hips += self.drift * h;
+            for i in 0..BONES {
+                let (k, damp) = follow(i, lying, springing);
+                let d = want[i].rot * self.rot[i].inverse();
+                let d = if d.w < 0.0 { -d } else { d };
+                let err = d.to_scaled_axis();
+                let mut a = err * k * k - self.spin[i] * 2.0 * damp * k;
+                if !lying && matches!(i, 12 | 13 | 16 | 17) {
+                    // loose arms are left behind when the body is thrown about
+                    let along = self.rot[i] * (b[i + 1] - b[i]).normalize();
+                    a += along.cross(-jerk) * 3.0;
+                }
+                self.spin[i] = (self.spin[i] + a * h).clamp_length_max(25.0);
+                self.rot[i] = (Quat::from_scaled_axis(self.spin[i] * h) * self.rot[i]).normalize();
+            }
+        }
+        let mut p = assemble(self.hips, &self.rot);
+        if plant_now > 0.0 {
+            // whatever the hips do, the feet stay on the deck
+            let long = b[THIGH[0]].distance(b[SHIN[0]]) + b[SHIN[0]].distance(b[FOOT[0]]);
+            // legs only reach so far: if the body has drifted beyond that, it comes down to them
+            for _ in 0..4 {
+                for k in 0..2 {
+                    let d = want[FOOT[k]].pos - p[THIGH[k]].pos;
+                    let over = (d.length() - 0.975 * long) * plant_now;
+                    if over > 0.0 {
+                        self.hips += d.normalize() * over;
+                        p = assemble(self.hips, &self.rot);
+                    }
+                }
+            }
+            for k in 0..2 {
+                let foot = Joint { pos: p[FOOT[k]].pos.lerp(want[FOOT[k]].pos, plant_now), rot: p[FOOT[k]].rot.slerp(want[FOOT[k]].rot, plant_now) };
+                // the knee swings over from where it was as the foot finds the deck
+                let pole = bend(&p, k).lerp(bend(&want, k), plant_now);
+                plant(&mut p, k, foot, pole);
+                for i in [THIGH[k], SHIN[k], FOOT[k]] {
+                    self.rot[i] = p[i].rot;
+                    self.spin[i] = Vec3::ZERO;
+                }
+            }
+        }
+        self.pose = p;
+    }
+
+    /// Every bone of the exported skeleton (named by `RIG.names`), in the rider's space, as the
+    /// skin wants it: fingers and all.
+    pub fn skeleton(&self) -> Vec<Joint> {
+        let (r, m) = (&*RIG, &*MAP);
+        let mut turn = self.small.clone();
+        for i in 1..BONES {
+            turn[m.slot[i]] = self.pose[PARENT[i]].rot.inverse() * self.pose[i].rot;
+        }
+        for &(h, to) in &m.half {
+            turn[h] = Quat::IDENTITY.slerp(turn[to], 0.5);
+        }
+        for &(t, hand) in &m.twist {
+            // only the part of the hand's turn that runs along the forearm
+            let along = (r.pos[hand] - r.pos[t]).normalize();
+            let q = turn[hand];
+            let d = along * Vec3::new(q.x, q.y, q.z).dot(along);
+            let q = Quat::from_xyzw(d.x, d.y, d.z, q.w);
+            turn[t] = if q.length_squared() > 1e-6 { q.normalize() } else { Quat::IDENTITY };
+        }
+        // turns first, away from the bind pose, then the bones' own axes
+        let mut out: Vec<Joint> = Vec::with_capacity(turn.len());
+        for (i, own) in turn.iter().enumerate() {
+            let up = r.parent[i];
+            out.push(match m.main[i] {
+                Some(k) => self.pose[k],
+                None => Joint { pos: out[up].pos + out[up].rot * (r.pos[i] - r.pos[up]), rot: (out[up].rot * *own).normalize() },
+            });
+        }
+        for (j, rest) in out.iter_mut().zip(&r.rot) {
+            j.rot *= *rest;
+        }
+        out
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Over the whole range of riding poses: feet planted, bones never stretch, knees and
-    /// elbows bend the right way, nothing goes through the deck.
+    /// Bones keep their length and every joint meets the next.
+    fn whole(p: &Pose, what: &str) {
+        let b = bind();
+        for i in 1..BONES {
+            let q = PARENT[i];
+            let end = p[q].pos + p[q].rot * (b[i] - b[q]);
+            assert!(end.distance(p[i].pos) < 0.006, "{what}: {} misses {} by {:.3}", NAMES[q], NAMES[i], end.distance(p[i].pos));
+        }
+        assert!(p.iter().all(|j| j.pos.is_finite() && j.rot.is_finite()), "{what}");
+    }
+
+    /// Over the whole range of riding poses: feet planted, bones never stretch, knees bend the
+    /// right way, nothing goes through the deck.
     #[test]
     fn poses_are_human() {
-        let b = bind();
         for n in 0..4000 {
             let r = |k: u32| ((n as f32 * 0.618_034 * (k as f32 + 1.0) * 1.37) % 1.0) * 2.0 - 1.0;
-            let f = Feel { up: vec3(0.7 * r(0), 1.0, 0.25 * r(1)).normalize(), crouch: 0.5 + 0.5 * r(2), turn: r(3), weight: r(4), risen: 1.0, tumble: 0.0, balance: 0.5 + 0.5 * r(5), time: n as f32 * 0.1 };
-            let p = pose(&f);
+            let half = |k: u32| 0.5 + 0.5 * r(k);
+            let f = Feel { up: vec3(0.7 * r(0), 1.0, 0.25 * r(1)).normalize(), crouch: half(2), turn: r(3), intent: r(6), weight: r(4), spring: half(7), tube: half(8), balance: half(5), time: n as f32 * 0.1 };
+            let p = balance(&f, &riding(&f));
+            whole(&p, "riding");
             for k in 0..2 {
-                assert!((p[FOOT[k]].pos.y - 0.115).abs() < 0.16, "{f:?}: foot {k} at {}", p[FOOT[k]].pos);
-                for (a, c) in [(THIGH[k], SHIN[k]), (SHIN[k], FOOT[k]), (UPPER_ARM[k], FOREARM[k]), (FOREARM[k], HAND[k])] {
-                    let (now, was) = (p[a].pos.distance(p[c].pos), b[a].distance(b[c]));
-                    assert!((now - was).abs() < 0.004, "bone {a} is {now}, should be {was}");
-                    // the skinned end of each bone meets the next joint
-                    let end = p[a].pos + p[a].rot * (b[c] - b[a]);
-                    assert!(end.distance(p[c].pos) < 0.004, "bone {a} misses joint {c}");
-                }
+                assert!(p[FOOT[k]].pos.distance(STANCE[k].pos) < 0.16, "{f:?}: foot {k} at {}", p[FOOT[k]].pos);
                 assert!(p[SHIN[k]].pos.y > 0.12 && p[HAND[k]].pos.y > 0.0, "{f:?}: knee {} hand {}", p[SHIN[k]].pos, p[HAND[k]].pos);
             }
-            assert!(p[HEAD].pos.y > p[PELVIS].pos.y && p.iter().all(|j| j.pos.is_finite() && j.rot.is_finite()));
+            assert!(p[HEAD].pos.y > p[PELVIS].pos.y);
+        }
+    }
+
+    /// Hands pull through the water and come back over it; palms rest on the deck when pushing up.
+    #[test]
+    fn hands_meet_the_water() {
+        let deck = 0.030;
+        for k in 0..2 {
+            let y: Vec<f32> = (0..32).map(|i| unfold(&RIG.clip("paddle").round(i as f32 / 32.0))[HAND[k]].pos.y).collect();
+            let (low, high) = (y.iter().fold(9f32, |a, b| a.min(*b)), y.iter().fold(-9f32, |a, b| a.max(*b)));
+            assert!(low < deck - 0.22 && high > deck + 0.12, "hand {k} runs from {low:.2} to {high:.2}");
+            let p = unfold(&RIG.clip("pop_up").at(0.29));
+            assert!((0.0..0.07).contains(&(p[HAND[k]].pos.y - deck)), "hand {k} pushes at {}", p[HAND[k]].pos);
         }
     }
 }

@@ -98,6 +98,7 @@ def bake(path, white, start):
     for i in range(1, len(ox)): ox[i] = max(ox[i], ox[i-1] + 1e-5)
     label = [on(ox, ol, x) for x in gx]; foam = [0.0]*W.n; air = 0.0
     neck = xf; front0 = None; orig = None; tracks = [W.tracks(q) for q in range(SEGS*(SEG+1))]; fronts = []
+    held = 0.0; since = 0                       # mesh points last spent on the tube, rows since then
     for p in range(POST):
         area, loop, lv, top, tu, tv, tf = W.row(p)
         # the outline of the splash is a mass of foam: close the gaps between its sheets
@@ -132,11 +133,17 @@ def bake(path, white, start):
         line += [(gx[k], top[k], tu[k], tv[k], label[k], foam[k]) for k in right if gx[k] < gx[-1] - 1.0]
         line += [(x0[i], y0[i], u0[i], v0[i], l0[i], 0.0) for i in head]
         # spread the mesh points: fine over the breaking part
-        w = [0.0]
+        # When the tube closes, its points are let go little by little and wait around the neck
+        # meanwhile. Released at once they would shift every other point many metres in one row,
+        # and stretch the mesh into a straight ledge there.
+        since = 0 if tube else since + 1
+        spare = held * (1 - ss(0, 60, since)); w = [0.0]
+        bell = lambda x: math.exp(-((x-neck)/.35)**2) * spare / (.35*math.sqrt(math.pi))
         for i in range(1, len(line)):
             m = line[i][0]; d = math.hypot(line[i][0]-line[i-1][0], line[i][1]-line[i-1][1])
             fine = ss(neck-1.6, neck-.7, m) * (1 - ss(front+.2, front+.9, m))
-            w.append(w[-1] + d*(1 + 14*fine) + 1e-7)
+            w.append(w[-1] + d*(1 + 14*fine) + 1e-7 + (0 if tube else bell(m)*max(0, line[i][0]-line[i-1][0])))
+        if tube: held = w[z-1] - w[a-1]
         w = [q/w[-1] for q in w]
         if orig is None:
             # at landing, keep every point where it was

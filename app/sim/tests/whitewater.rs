@@ -77,7 +77,7 @@ fn whitewater_carries_the_board() {
     let mut water = Patch::new(&r, &s, start);
     let (mut t, dt, x0) = (start, 1.0 / 60.0, s.pos.x);
     while s.end.is_none() && t < start + 8.0 {
-        s.step(&r, t, dt, Some(Controls { lean: 0.0, weight: 0.0, crouch: 0.8 }));
+        s.step(&r, t, dt, Some(Controls { lean: 0.0, weight: 0.0, crouch: 0.8, ..Default::default() }));
         t += dt;
         water.step(&r, &mut s, t, dt);
     }

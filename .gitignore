@@ -5,6 +5,7 @@ solver/*.log
 solver/lib/
 app/target/
 solver/whitewater
+solver/panorama
 __pycache__/
 .DS_Store
 .claude/settings.local.json

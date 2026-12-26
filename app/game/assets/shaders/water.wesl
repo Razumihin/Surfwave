@@ -14,7 +14,7 @@ struct Water {
     chop: array<vec4<f32>, 16>,  // wind sea: kx, kz, amplitude, omega
     p: vec4<f32>,                // unused, z shift, tunit, dt
     q: vec4<f32>,                // row of "vertical", points per row, rows, D
-    r: vec4<f32>,                // reef z0, reef dz, shore x, session time
+    r: vec4<f32>,                // reef z0, reef dz, unused, session time
     live: vec4<f32>,             // live water: z of row 0, cell size, cells per side (0 = off), arc stride
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> w: Water;
@@ -32,7 +32,8 @@ struct Out {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec3<f32>,
-    @location(3) uv: vec2<f32>,        // metres, moves with the water
+    @location(3) uv: vec2<f32>,        // metres: where this water came from
+    @location(6) drift: vec4<f32>,     // water velocity across the wave and up, trust in uv, 1 where the surface rises shoreward
     @location(4) foam_thin: vec2<f32>,
     @location(5) live: vec3<f32>,      // column, row on the live grid; 1 where it applies
 }
@@ -79,7 +80,7 @@ fn crest_x(k: u32, z: f32, e: f32) -> f32 {
     return to_x(k, mix(crest[i], crest[i + 1u], fract(r)), row, r) + e;
 }
 
-struct Surf { p: vec3<f32>, label: f32, foam: f32 }
+struct Surf { p: vec3<f32>, label: f32, foam: f32, vel: vec2<f32>, solved: f32, landed: f32 }
 fn surf(i_in: i32, z: f32) -> Surf {
     let n = i32(w.q.y);
     let i = clamp(i_in, 0, n - 1);
@@ -87,7 +88,8 @@ fn surf(i_in: i32, z: f32) -> Surf {
     let row = row_of(0u, z, e);
     let r = clamp(row, 0.0, w.waves[0].b.w);
     let k = (u32(w.waves[0].a.x) * u32(w.q.z) + u32(r)) * u32(n) + u32(i);
-    let p = mix(points[k].xy, points[k + u32(n)].xy, fract(r));
+    let q = mix(points[k], points[k + u32(n)], fract(r));
+    let p = q.xy;
     let x = mix(extra[k], extra[k + u32(n)], fract(r));
     let secs = max(row - r, 0.0) * w.p.w * w.p.z;
     let die = exp(-secs / 9.0); // bores and small swells fade across reef flat and lagoon
@@ -98,7 +100,45 @@ fn surf(i_in: i32, z: f32) -> Surf {
     o.p = vec3<f32>(to_x(0u, p.x, row, r) + e + far, p.y * w.q.w * w.waves[0].a.y * w.waves[0].b.z * die, z);
     o.label = to_x(0u, x.x, row, r) + e + far;
     o.foam = x.y * die * step(w.q.x, w.waves[0].b.w);
+    o.vel = q.zw * w.q.w / w.p.z * sqrt(w.waves[0].a.y) * w.waves[0].b.z * die;
+    let land = w.waves[0].x.y;
+    o.landed = smoothstep(land + 5.0, land + 25.0, row);
+    // outside the solved rows the labels just slide along with the wave
+    o.solved = smoothstep(0.0, 25.0, row) * (1.0 - smoothstep(w.waves[0].b.w - 25.0, w.waves[0].b.w, row));
     return o;
+}
+
+// Texture for moving water. Labels say where the water came from, which is exact until the wave
+// breaks and tears them apart: then a texture pinned to them smears into streaks. There the
+// pattern is laid on the surface as it is now and drifts with the water for a moment at a time,
+// two copies taking turns so that neither is seen to jump back.
+const TURN: f32 = 0.8; // s
+struct Drift { near: f32, far: f32, mix: f32 }
+// `lean` lets height count as distance too, or steep water would be stretched: -0.8 suits
+// surface that falls toward the shore, 0.8 surface that rises.
+fn drifting(p: vec2<f32>, vel: vec2<f32>, lean: f32) -> Drift {
+    let a = fract(w.r.w / TURN);
+    let b = fract(a + 0.5);
+    let x = p.x + lean * p.y;
+    let u = (vel.x + lean * vel.y) * TURN;
+    if abs(u) < 0.03 { return Drift(x, x, 0.0); } // still water needs only one copy
+    return Drift(x - u * (a - 0.5), x - u * (b - 0.5), abs(2.0 * a - 1.0));
+}
+fn lumps(q: vec2<f32>) -> f32 {
+    let t = w.r.w;
+    return textureSampleLevel(noise, samp, q * 0.09 + t * 0.05, 1.0).r * 0.9
+         + textureSampleLevel(noise, samp, q * 0.31 - t * vec2<f32>(0.11, 0.07), 1.0).r * 0.6 - 0.72;
+}
+// 1 where labels map onto the surface nearly true to scale, 0 where they are stretched or sheared.
+fn label_trust(a: Surf, b: Surf, c: Surf, d: Surf) -> f32 {
+    let along = b.p - a.p;
+    let across = d.p - c.p;
+    let len = max(length(along), 1e-4);
+    let t = along / len;
+    let scale = (b.label - a.label) / len;
+    let slant = dot(across, t);
+    let shear = abs(d.label - c.label - scale * slant) / max(length(across - t * slant), 1e-4);
+    return smoothstep(0.35, 0.65, scale) * (1.0 - smoothstep(1.7, 2.6, scale)) * (1.0 - smoothstep(0.7, 1.4, shear));
 }
 
 @vertex
@@ -108,18 +148,22 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     let spacing = v.y; // along-crest mesh spacing here
     let s = surf(i, z);
     var p = s.p;
-    let along = surf(i + 1, z).p - surf(i - 1, z).p;
+    let s0 = surf(i - 1, z);
+    let s1 = surf(i + 1, z);
+    let along = s1.p - s0.p;
     let dz = max(0.12, spacing * 0.5);
-    let across = surf(i, z + dz).p - surf(i, z - dz).p;
+    let z0 = surf(i, z - dz);
+    let z1 = surf(i, z + dz);
+    let across = z1.p - z0.p;
     var n = normalize(cross(across, along));
 
-    // share the sea with the neighbouring waves
+    // share the sea with the neighbouring waves, overlapping so that no gap opens between the meshes
     let e = edge(z);
     let me = crest_x(0u, z, e);
     var hi = 1e6;
     var lo = -1e6;
-    if w.waves[1].a.x >= 0.0 { hi = 0.5 * (me + crest_x(1u, z, e)) + 0.3; }
-    if w.waves[2].a.x >= 0.0 { lo = 0.5 * (me + crest_x(2u, z, e)) - 0.3; }
+    if w.waves[1].a.x >= 0.0 { hi = 0.5 * (me + crest_x(1u, z, e)) + 2.0; }
+    if w.waves[2].a.x >= 0.0 { lo = 0.5 * (me + crest_x(2u, z, e)) - 2.0; }
     let inside = min(p.x - lo, hi - p.x);
     p.x = clamp(p.x, lo, max(lo, hi));
     let seam = smoothstep(0.0, 12.0, inside);
@@ -153,13 +197,19 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
             p += n * live_at(c).x * o.live.z;
         }
     }
+    let dir = along / max(length(along), 1e-4);
+    // under an overhang the profile runs backwards, which swaps rising and falling
+    let rise = dir.y * clamp(dir.x * 8.0, -1.0, 1.0);
+    // inside the tube only labels follow the curl, and they hold until the lip lands
+    let hollow = (1.0 - s.landed) * (1.0 - smoothstep(0.3, 0.7, dir.x));
+    let drift = vec4<f32>(s.vel * seam,
+                          max(label_trust(s0, s1, z0, z1), hollow) * s.solved * smoothstep(0.0, 12.0, inside),
+                          smoothstep(0.12, 0.3, rise * seam));
     // broken water is lumpy at every scale: roughen it, moving with the foam
     let white = smoothstep(0.35, 0.9, s.foam) * seam;
     if white > 0.0 && spacing < 2.5 {
-        let q = vec2<f32>(s.label, z);
-        let t = w.r.w;
-        let lump = textureSampleLevel(noise, samp, q * 0.09 + t * 0.05, 1.0).r * 0.9
-                 + textureSampleLevel(noise, samp, q * 0.31 - t * vec2<f32>(0.11, 0.07), 1.0).r * 0.6 - 0.72;
+        let f = drifting(p.xy, drift.xy, -0.8);
+        let lump = mix(mix(lumps(vec2<f32>(f.near, z)), lumps(vec2<f32>(f.far, z)), f.mix), lumps(vec2<f32>(s.label, z)), drift.z);
         p += (n * 0.75 + vec3<f32>(0.15, 0.5, 0.0)) * lump * white * 0.75;
     }
     o.clip = position_world_to_clip(p);
@@ -167,18 +217,44 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     o.normal = n;
     let t = along + vec3<f32>(1e-4, 0.0, 0.0);
     o.tangent = normalize(t - n * dot(t, n));
-    o.uv = vec2<f32>(mix(p.x, s.label, smoothstep(0.0, 40.0, inside)), z);
+    o.uv = vec2<f32>(s.label, z);
+    o.drift = drift;
     o.foam_thin = vec2<f32>(s.foam, smoothstep(0.18, 0.62, p.y / w.q.w));
     return o;
 }
 
+// x of the waterline, as shore() in world.rs.
+fn shore(z: f32) -> f32 {
+    return 500.0 + 880.0 * smoothstep(230.0, 620.0, z) + 16.0 * sin(z * 0.011) + 7.0 * sin(z * 0.031 + 1.0);
+}
 fn water_depth(p: vec2<f32>) -> f32 {
     let u = (p.x - edge(p.y)) / w.q.w;
     var d = w.q.w * mix(1.0, 0.35, smoothstep(14.0, 19.2, u)) + max(14.0 - u, 0.0) * w.q.w * 0.16;
     d = mix(d, 4.5, smoothstep(34.0, 42.0, u)); // lagoon behind the reef flat
-    return clamp(min(d, (w.r.z - p.x) * 0.05), 0.0, 60.0);
+    return clamp(min(d, (shore(p.y) - p.x) * 0.05), 0.0, 60.0);
 }
 fn tex(uv: vec2<f32>) -> vec4<f32> { return textureSample(noise, samp, uv); }
+
+// Everything the water's own texture gives: ripple slopes and foam cells, coarse and fine.
+struct Pattern { r1: vec2<f32>, r2: vec2<f32>, cells: f32, fine: f32 }
+fn pattern(uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, weight: f32, foamy: bool, close: bool) -> Pattern {
+    var o = Pattern(vec2<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
+    if weight < 0.004 { return o; }
+    let t = w.r.w;
+    let k = vec2<f32>(0.37, 0.29);
+    o.r1 = weight * (textureSampleGrad(noise, samp, uv * 0.11 + t * vec2<f32>(0.021, 0.013), dx * 0.11, dy * 0.11).ba * 2.0 - 1.0);
+    o.r2 = weight * (textureSampleGrad(noise, samp, uv.yx * k - t * vec2<f32>(0.03, -0.022), dx.yx * k, dy.yx * k).ba * 2.0 - 1.0);
+    if foamy { o.cells = weight * (textureSampleGrad(noise, samp, uv * 0.16, dx * 0.16, dy * 0.16).g * 0.6 + textureSampleGrad(noise, samp, uv * 0.7, dx * 0.7, dy * 0.7).g * 0.4); }
+    if close { o.fine = weight * (textureSampleGrad(noise, samp, uv * 0.9, dx * 0.9, dy * 0.9).g * 0.5 + textureSampleGrad(noise, samp, uv * 2.3, dx * 2.3, dy * 2.3).g * 0.5); }
+    return o;
+}
+fn drift_pattern(f: Drift, z: f32, weight: f32, foamy: bool, close: bool) -> Pattern {
+    let near = vec2<f32>(f.near, z);
+    let far = vec2<f32>(f.far, z);
+    let a = pattern(near, dpdx(near), dpdy(near), weight * (1.0 - f.mix), foamy, close);
+    let b = pattern(far, dpdx(far), dpdy(far), weight * f.mix, foamy, close);
+    return Pattern(a.r1 + b.r1, a.r2 + b.r2, a.cells + b.cells, a.fine + b.fine);
+}
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
@@ -190,9 +266,20 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let T = normalize(in.tangent - n * dot(in.tangent, n));
     let B = cross(T, n);
 
-    let uv = in.uv;
-    let r1 = tex(uv * 0.11 + time * vec2<f32>(0.021, 0.013)).ba * 2.0 - 1.0;
-    let r2 = tex(uv.yx * vec2<f32>(0.37, 0.29) - time * vec2<f32>(0.03, -0.022)).ba * 2.0 - 1.0;
+    let h = water_depth(in.world.xz);
+    let trust = in.drift.z;
+    let close = in.live.z > 0.0; // the finest foam is only drawn on the live water
+    let foamy = close || in.foam_thin.x > 0.01 || h < 3.0; // or by the shore
+    let falls = (1.0 - trust) * (1.0 - in.drift.w);
+    let rises = (1.0 - trust) * in.drift.w;
+    let vel = in.drift.xy * (1.0 - smoothstep(35.0, 80.0, dist)); // too small to follow far away
+    let f = drifting(in.world.xy, vel, -0.8);
+    let g = drifting(in.world.xy, vel, 0.8);
+    let pa = pattern(in.uv, dpdx(in.uv), dpdy(in.uv), trust, foamy, close);
+    let pb = drift_pattern(f, in.uv.y, falls, foamy, close);
+    let pc = drift_pattern(g, in.uv.y, rises, foamy, close);
+    let r1 = pa.r1 + pb.r1 + pc.r1;
+    let r2 = pa.r2 + pb.r2 + pc.r2;
     let d = (r1 * 0.22 + r2 * 0.14) / (1.0 + dist * 0.012);
     n = normalize(n - T * d.x - B * d.y);
     var live_foam = 0.0;
@@ -206,15 +293,24 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         live_foam = live_at(c).y * in.live.z;
     }
 
-    let ns = tex(uv * 0.16).g * 0.6 + tex(uv * 0.7).g * 0.4;
-    let h = water_depth(in.world.xz);
+    let ns = pa.cells + pb.cells + pc.cells;
     var foam = smoothstep(0.75 - in.foam_thin.x, 1.05 - in.foam_thin.x * 0.9, ns + 0.05) * step(0.01, in.foam_thin.x);
     if live_foam > 0.01 {
         // broken into bubbles at the water's own scale
-        let fine = tex(uv * 0.9).g * 0.5 + tex(uv * 2.3).g * 0.5;
+        let fine = pa.fine + pb.fine + pc.fine;
         foam = max(foam, 0.92 * smoothstep(1.0 - live_foam * 0.75, 1.28 - live_foam * 0.62, fine + 0.22));
     }
-    foam = max(foam, 0.8 * (1.0 - smoothstep(0.0, 0.5, h + ns * 0.3 - 0.2))); // shore break
+    // little waves run up the sand one after another and leave lace behind them
+    let off = shore(in.world.z) - in.world.x;
+    if off < 60.0 {
+        let ragged = 5.0 * tex(vec2<f32>(in.world.z * 0.013, time * 0.011)).r + 1.5 * tex(vec2<f32>(in.world.z * 0.07, 0.3)).r;
+        let run = fract((off + ragged) / 17.0 + time * 0.085);
+        let crest = smoothstep(0.80, 0.985, run) * (1.0 - smoothstep(0.985, 1.0, run));
+        let lace = (1.0 - smoothstep(0.0, 0.75, run)) * 0.42;
+        let close_in = 1.0 - smoothstep(18.0, 44.0, off);
+        let wash = max(crest * 1.15, lace) * close_in + 0.55 * (1.0 - smoothstep(-2.0, 5.0, off + ragged - 4.0));
+        foam = max(foam, 0.95 * smoothstep(1.0 - wash, 1.25 - wash * 0.7, ns + 0.28));
+    }
 
     // coral seen through clear Pacific water
     let bp = in.world.xz + d * h * 1.2 - V.xz / max(V.y, 0.35) * h * 0.4;

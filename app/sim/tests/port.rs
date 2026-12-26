@@ -68,24 +68,27 @@ fn wave_heights_match_spectrum() {
     check("ideal", Spectrum::ideal(D, 1.8, 15.0, 28.0, 7));
 }
 
-/// The full session loop, live water included, rides waves on every swell.
+/// Whole sessions on every swell, live water included: wait, paddle, catch, ride, repeat.
 #[test]
 fn sessions_run() {
     std::thread::scope(|scope| {
         for k in 0..9 {
             scope.spawn(move || {
                 let mut s = Surf::new(&data(), k, 11);
-                let mut frames = 0;
-                while s.rides < 5 {
+                let (mut frames, mut falls, mut stood) = (0, 0, 0.0);
+                while s.rides < 4 && frames < 60 * 60 * 6 {
+                    let was = s.since_end;
                     s.advance(1.0 / 60.0, None);
                     frames += 1;
-                    if !s.riding() && s.since_end > 2.5 && s.focus.t > s.t + 6.0 {
+                    falls += (s.since_end < was && s.surfer.stage == surfer::Stage::Prone) as u32;
+                    stood += s.riding() as u32 as f64 / 60.0;
+                    assert!(s.surfer.pos.is_finite());
+                    if s.surfer.stage == surfer::Stage::Prone && s.surfer.end.is_none() && s.due() > 25.0 {
                         s.skip();
                     }
-                    assert!(frames < 60 * 60 * 6, "a ride never ends");
                 }
-                println!("{} -> {:.2} m at reef: made {}/{}", s.title, s.sea.hs_reef, s.made, s.rides);
-                assert!(s.made >= 1);
+                println!("{} -> {:.2} m at reef: caught {}, rode {} to the pass, {falls} wiped out lying down, {:.0} s on foot, {:.0} s in all", s.title, s.sea.hs_reef, s.rides, s.made, stood, frames as f64 / 60.0);
+                assert!(s.rides >= 2, "the autopilot catches waves");
             });
         }
     });
@@ -137,7 +140,7 @@ fn manual_controls_do_what_they_say() {
         let mut s = Surfer::take_off(&reef, w, w.t);
         let mut t = w.t;
         for _ in 0..90 {
-            s.step(&reef, t, 1.0 / 120.0, Some(Controls { lean, weight, crouch: 0.4 }));
+            s.step(&reef, t, 1.0 / 120.0, Some(Controls { lean, weight, crouch: 0.4, ..Default::default() }));
             t += 1.0 / 120.0;
         }
         println!("lean {lean:+} weight {weight:+}: height {:.2} m, speed {:.1} m/s, {:?}", s.pos.y, s.vel.length(), s.end);

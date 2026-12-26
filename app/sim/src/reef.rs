@@ -99,12 +99,24 @@ fn read<T: bytemuck::AnyBitPattern + Copy>(p: &Path) -> Vec<T> {
     raw.chunks_exact(size_of::<T>()).map(bytemuck::pod_read_unaligned).collect()
 }
 
-/// Slope of the reef edge: 1.0 is a 45 degree peel for a wave arriving square-on.
+/// Where waves first stand up: the reef juts out furthest here, so they peel away both ways.
+pub const PEAK: f64 = -82.0;
+
+/// Slope of the reef edge: 1.0 is a 45 degree peel for a wave arriving square-on, more is a
+/// slower peel. From the peak a steep ledge gives time to take off; then the wall runs.
 fn edge_slope(z: f64) -> f64 {
-    let along = smoothstep(-300.0, -150.0, z) * (1.0 - smoothstep(420.0, 600.0, z));
+    let along = 1.0 - smoothstep(420.0, 600.0, z);
     let sections = 1.0 + 0.15 * (z / 14.0).cos() + 0.10 * (z / 37.0 + 1.0).cos();
     let pass_bend = 3.2 * smoothstep(235.0, 330.0, z) * (1.0 - smoothstep(420.0, 520.0, z));
-    sections * along + pass_bend
+    let wall = sections * along + pass_bend;
+    let ledge = 1.6;
+    let far_side = -1.1 * smoothstep(-460.0, -300.0, z);
+    if z >= 0.0 {
+        wall
+    } else {
+        let right = ledge + (wall - ledge) * smoothstep(-14.0, 0.0, z);
+        far_side + (right - far_side) * smoothstep(PEAK - 9.0, PEAK + 7.0, z)
+    }
 }
 
 impl Reef {
@@ -191,9 +203,10 @@ impl Reef {
         (self.layers[w.layer].land - self.vert) * self.dt * self.tunit * w.s.sqrt()
     }
 
-    /// Along-reef position where this wave is just going vertical.
+    /// Along-reef position where this wave is just going vertical, on the side being surfed.
+    /// Stays at the peak until the wave gets there.
     pub fn pocket_z(&self, w: &Wave, t: f64) -> f64 {
-        let (mut lo, mut hi) = (-900.0, 900.0);
+        let (mut lo, mut hi) = (PEAK, 900.0);
         for _ in 0..26 {
             let m = 0.5 * (lo + hi);
             if w.t + self.delay(w, m) < t { lo = m } else { hi = m }
@@ -264,6 +277,38 @@ impl Reef {
             last = p;
         }
         if top == f64::MIN { 0.0 } else { top }
+    }
+
+    /// x of the crest of wave `w` at station z.
+    pub fn crest_x(&self, w: &Wave, z: f64, t: f64) -> f64 {
+        let row = self.row_at(w, z, t);
+        let r = row.clamp(0.0, w.row_max);
+        let k = w.layer * self.rows + r as usize;
+        let (a, b) = (self.crest[k] as f64, self.crest[k + 1] as f64);
+        self.wx(w, a + (b - a) * r.fract(), row, r) + self.edge(z)
+    }
+
+    /// Profile index of the topmost water surface at (x, z).
+    pub fn index_at(&self, w: &Wave, x: f64, z: f64, t: f64) -> f64 {
+        let f = self.slice(w, z, t);
+        let (mut best, mut top, mut a) = (0.0, f32::MIN, f(0));
+        for i in 1..self.n {
+            let b = f(i);
+            if (a[0] as f64 - x) * (b[0] as f64 - x) <= 0.0 {
+                let k = if a[0] == b[0] { 0.0 } else { (x as f32 - a[0]) / (b[0] - a[0]) };
+                let y = a[1] + (b[1] - a[1]) * k;
+                if y > top {
+                    (top, best) = (y, i as f64 - 1.0 + k as f64);
+                }
+            }
+            a = b;
+        }
+        best
+    }
+
+    /// Where along x wave `w` first goes vertical at station z, and when.
+    pub fn break_point(&self, w: &Wave, z: f64) -> (f64, f64) {
+        (self.layers[w.layer].crest_x * D + self.edge(z), w.t + self.delay(w, z))
     }
 
     /// Where the lip touches down at station z.

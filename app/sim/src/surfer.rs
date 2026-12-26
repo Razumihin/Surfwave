@@ -34,8 +34,18 @@ const RADIUS: f64 = 3.2;
 pub const MAX_LEAN: f64 = 1.15;
 /// How far the hips travel between standing tall and a deep crouch, m.
 pub const CROUCH_TRAVEL: f64 = 0.40;
+/// Where the lineup is: along the reef, how far outside the break, and how long before the
+/// wave stands up to start paddling.
+pub const TAKE_OFF_Z: f64 = -65.0;
+pub const SIT_OUTSIDE: f64 = 24.0;
+pub const PADDLE_FROM: f64 = 7.5;
+/// Seconds before the wave breaks to be turning for the beach.
+pub const TURN_FROM: f64 = 11.0;
 /// Seconds from paddling to standing.
 pub const POP_UP: f64 = 0.9;
+/// Seconds after standing during which the drop and first turn are made for a player who does
+/// not steer.
+const FIRST_TURN: f64 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -45,6 +55,8 @@ pub enum End {
     Shoulder,
     Lost,
     Balance,
+    Pearl,
+    Pitched,
 }
 
 impl End {
@@ -56,6 +68,8 @@ impl End {
             End::Shoulder => "ran out onto the flat shoulder",
             End::Lost => "lost the wave",
             End::Balance => "lost balance",
+            End::Pearl => "buried the nose on take-off",
+            End::Pitched => "pitched over the falls",
         }
     }
 }
@@ -68,14 +82,34 @@ pub struct Controls {
     pub weight: f64,
     /// 0 = standing tall, 1 = deep crouch.
     pub crouch: f64,
+    /// Lying down: paddling effort 0..1, sitting up, pushing the board under, springing up.
+    pub stroke: f64,
+    /// Extra paddling power, as a share of a real paddler's: help with catching a wave.
+    pub help: f64,
+    pub sit: bool,
+    pub dive: bool,
+    pub stand: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    /// Lying or sitting on the board.
+    Prone,
+    /// On the feet, or getting there (see `POP_UP`).
+    Up,
 }
 
 /// What the player is holding down.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Keys {
+    /// +1 = to the rider's left, -1 = to the right.
     pub lean: f64,
     pub weight: f64,
     pub crouch: bool,
+    /// Lying down: go for the coming wave. A tap is enough.
+    pub go: bool,
+    /// Lying down: the way to paddle, in world (x, z). Zero when no direction is held.
+    pub toward: (f64, f64),
 }
 
 /// Critically damped follower: moves like a body part, not a switch.
@@ -94,6 +128,13 @@ impl Spring {
     }
 }
 
+/// How to go for a wave: seconds before it breaks to start paddling, and `Controls::help`.
+#[derive(Clone, Copy, Debug)]
+pub struct Go {
+    pub lead: f64,
+    pub help: f64,
+}
+
 /// The rider after coming off: a tumbling body, separate from the board.
 #[derive(Clone, Copy, Debug)]
 pub struct Fall {
@@ -106,6 +147,17 @@ pub struct Fall {
 #[derive(Clone, Debug)]
 pub struct Surfer {
     pub wave: Wave,
+    pub stage: Stage,
+    /// 0 = lying down, 1 = sitting up astride the board.
+    pub sit: Spring,
+    /// Depth of a duck dive, 0..1.
+    pub dive: Spring,
+    /// Paddling: effort now, place in the stroke (one turn = both arms), strength left 0..1.
+    pub effort: Spring,
+    pub stroke: f64,
+    pub energy: f64,
+    /// How close the nose is to going under, 0..1.
+    pub pearl: f64,
     /// Position along the profile.
     pub idx: f64,
     pub pos: DVec3,
@@ -118,6 +170,8 @@ pub struct Surfer {
     pub lean: Spring,
     pub weight: Spring,
     pub crouch: Spring,
+    /// Where the rider means to turn, -1..1: eyes and shoulders go first, the board follows.
+    pub intent: Spring,
     /// Board roll about its long axis (same sign as lean) and nose-up trim, rad.
     pub roll: f64,
     pub trim: f64,
@@ -136,9 +190,18 @@ pub struct Surfer {
     pub ahead: f64,
     /// How fast the gap to the break is opening, m/s.
     pub gaining: f64,
+    /// Seconds until the wave breaks where the board will shortly be.
+    pub lead: f64,
+    /// Heading that keeps pace with this wave where it peels at this speed, compared with the
+    /// running wall: slow sections are ridden pointing more toward the beach.
+    pub aim: f64,
     /// Seconds the lean key has been held (signed), seconds since release, and the height on
     /// the wave to hold, as a share of the crest.
     held: f64,
+    /// The player has steered since getting up; until then the first turn is made for them.
+    steered: bool,
+    /// Keys held while standing up were meant for paddling: they count again once let go.
+    stale: bool,
     loose: f64,
     line: f64,
     /// What the live water did at the last step, if it is being simulated.
@@ -162,6 +225,13 @@ impl Surfer {
         let along = 1.0 / ((reef.edge(z + 1.0) - reef.edge(z - 1.0)) * 0.5 / wave.c0 + wave.p);
         Surfer {
             wave,
+            stage: Stage::Up,
+            sit: Spring::default(),
+            dive: Spring::default(),
+            effort: Spring::default(),
+            stroke: 0.0,
+            energy: 1.0,
+            pearl: 0.0,
             idx: i as f64,
             pos: DVec3::new(p.x, p.y, z),
             vel: DVec3::new(wave.c0 * 0.9, 0.0, along),
@@ -171,6 +241,7 @@ impl Surfer {
             lean: Spring::default(),
             weight: Spring::default(),
             crouch: Spring::at(1.0),
+            intent: Spring::default(),
             roll: 0.0,
             trim: 0.05,
             accel: DVec3::ZERO,
@@ -183,7 +254,11 @@ impl Surfer {
             top_speed: 0.0,
             ahead: 5.0,
             gaining: 0.0,
+            lead: 0.5,
+            aim: 0.0,
             held: 0.0,
+            steered: false,
+            stale: false,
             loose: 0.0,
             line: f64::NAN, // set when the player takes over
             water: None,
@@ -191,6 +266,165 @@ impl Surfer {
             heave_v: 0.0,
             end: None,
             fall: None,
+        }
+    }
+
+    /// Waiting on the board at (x, z), facing out to sea.
+    pub fn lineup(reef: &Reef, wave: Wave, x: f64, z: f64, t: f64) -> Self {
+        let mut s = Self::take_off(reef, wave, wave.t);
+        s.stage = Stage::Prone;
+        s.sit = Spring::at(1.0);
+        s.idx = reef.index_at(&wave, x, z, t);
+        let p = reef.profile(&wave, s.idx, z, t);
+        s.pos = DVec3::new(p.x, p.y, z);
+        s.vel = DVec3::new(p.u, p.v, 0.0);
+        s.heading = -std::f64::consts::FRAC_PI_2;
+        s.crouch = Spring::at(0.4);
+        s.speed_water = 0.0;
+        s
+    }
+
+    /// Swap to the wave now underneath (they join where the water is calm).
+    pub fn change_wave(&mut self, reef: &Reef, wave: Wave, t: f64) {
+        self.wave = wave;
+        self.idx = reef.index_at(&wave, self.pos.x, self.pos.z, t);
+    }
+
+    /// Resistance of the hull at `speed` through the water, m/s2: a displacement hull when slow,
+    /// planing when fast, with the hump between them that paddling alone cannot climb.
+    fn hull_drag(&self, speed: f64, gn: f64) -> f64 {
+        let q = 0.5 * RHO * speed * speed;
+        let plane = {
+            let trim = (MASS * gn / (q * BEAM * BEAM + 1.0) / 0.0152).powf(1.0 / 1.1).min(14.0).to_radians();
+            gn * trim.tan() + q * 1.6 * BEAM * BEAM * SKIN_FRICTION / MASS + AIR * speed * speed
+        };
+        let slow = 0.29 * speed * speed;
+        let k = crate::smoothstep(2.0, 4.0, speed);
+        slow + (plane - slow) * k
+    }
+
+    /// Lying on the board: paddling, being lifted, and sliding down the face if fast enough.
+    fn paddle(&mut self, reef: &Reef, t: f64, dt: f64, c: Controls) {
+        let w = self.wave;
+        let (z, h) = (self.pos.z, 0.1);
+        let at = |i: f64, z: f64| reef.profile(&w, i, z, t);
+        let p = at(self.idx, z);
+        let (a, b, za, zb) = (at(self.idx - 1.0, z), at(self.idx + 1.0, z), at(self.idx, z - h), at(self.idx, z + h));
+        let n = DVec3::new(zb.x - za.x, zb.y - za.y, 2.0 * h).cross(DVec3::new(b.x - a.x, b.y - a.y, 0.0)).normalize();
+        let broken = reef.broken(&w, z, t);
+        let steep = n.y;
+        let n = (n * n.y.signum().max(1.0 - broken) + DVec3::Y * 1.5 * broken).normalize();
+        self.normal = n;
+        self.ahead = z - reef.pocket_z(&w, t);
+        let peel = (reef.pocket_z(&w, t + 0.1) - reef.pocket_z(&w, t - 0.1)) / 0.2;
+        self.gaining = self.vel.z - peel;
+
+        self.sit.follow((c.sit && c.stroke == 0.0) as u8 as f64, 5.0, dt);
+        self.dive.follow(c.dive as u8 as f64, 5.0, dt);
+        let under = self.dive.x.clamp(0.0, 1.0);
+        self.weight.follow(c.weight.clamp(-1.0, 1.0), 6.0, dt);
+        let able = (1.0 - self.sit.x).clamp(0.0, 1.0) * (1.0 - under);
+        self.effort.follow(c.stroke * able, 6.0, dt);
+        let effort = self.effort.x.clamp(0.0, 1.0);
+        self.energy = (self.energy + (0.045 - 0.11 * effort * effort) * dt).clamp(0.0, 1.0);
+
+        let fwd = DVec3::new(self.heading.sin(), 0.0, self.heading.cos());
+        let fwd = (fwd - n * fwd.dot(n)).normalize();
+        let left = n.cross(fwd);
+        self.fwd = fwd;
+        // under water the wave passes over: little of its motion reaches the diver
+        let water = DVec3::new(p.u, p.v, 0.0) * (1.0 - 0.75 * under);
+        let mut rel = self.vel - water;
+        rel -= n * rel.dot(n);
+        let speed = rel.length();
+        let gn = self.load * G;
+
+        // turning: pivoting while seated, uneven strokes lying down, a dipped rail when planing
+        let nimble = 1.0 + 0.9 * self.sit.x + 0.25 * effort;
+        let planing = crate::smoothstep(3.0, 6.0, speed);
+        self.intent.follow(c.lean.clamp(-1.0, 1.0), 6.0, dt);
+        self.lean.follow(c.lean * 0.45 * (0.3 + 0.7 * planing), 6.0, dt);
+        let turn = c.lean * nimble * (1.0 - planing) + gn * self.lean.x.tan() / speed.max(3.0) * planing;
+        self.heading += turn * dt;
+        self.heading = (self.heading + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+
+        // arms: two pulls a turn, each surging and easing
+        let vf = rel.dot(fwd);
+        self.stroke = (self.stroke + (0.35 + 0.75 * effort) * dt * (effort > 0.02) as u8 as f64).rem_euclid(1.0);
+        let pull = (self.stroke * std::f64::consts::TAU).sin().powi(2) * 2.0;
+        let thrust = effort * (0.45 + 0.55 * self.energy) * 1.35 * (1.0 + c.help) * (1.0 - vf / (2.7 * (1.0 + c.help).sqrt())).max(0.0) * pull;
+
+        rel += (DVec3::NEG_Y * G + n * (G * n.y)) * (dt * (1.0 - 0.9 * under));
+        let (vf, vs) = (rel.dot(fwd), rel.dot(left));
+        self.slip = vs.atan2(vf.abs().max(0.5));
+        let q = 0.5 * RHO * speed * speed;
+        // sideways: hull, body and legs when slow, fins when fast
+        let rate = 0.6 + 1.6 * vs.abs() + q * FIN_AREA * FIN_SLOPE / MASS / speed.max(1.0) * planing;
+        let dvs = -vs * (1.0 - (-rate * dt).exp());
+        rel += left * dvs;
+        self.side_force = dvs / dt;
+        let mut drag = self.hull_drag(vf.abs(), gn) + (0.8 * self.sit.x + 1.2 * under) * vf * vf;
+        if let (Some(live), true) = (self.water, planing > 0.0) {
+            // once planing, the live water decides
+            let fit = self.hull_drag(vf.abs(), gn);
+            drag += (-live.along + q * 1.6 * BEAM * BEAM * SKIN_FRICTION / MASS + AIR * vf * vf - fit) * planing * 0.7;
+        }
+        drag += 0.05 * self.weight.x.min(0.0).powi(2) * vf * vf * planing;
+        rel += fwd * ((thrust - drag * vf.signum()).max(-vf.abs() / dt * 0.5) * dt);
+
+        let vel = water + rel;
+        let push = (vel - self.vel) / dt;
+        let k = 1.0 - (-10.0 * dt).exp();
+        self.accel += (push.clamp_length_max(40.0) - self.accel) * k;
+        if let Some(l) = self.water {
+            let v = (0.4 * l.nose + 0.6 * l.tail - self.heave) * 10.0;
+            self.heave_v += (v - self.heave_v) * (10.0 * dt).min(1.0);
+            self.heave += self.heave_v * dt;
+        }
+        self.load = ((self.accel.dot(n) + G * n.y) / G).clamp(0.15, 4.0);
+        self.roll += (0.6 * self.lean.x + 0.05 * (self.stroke * std::f64::consts::TAU).sin() * effort - self.roll) * k;
+        self.trim += (0.03 + 0.20 * self.sit.x - self.trim) * k;
+        self.vel = vel;
+        let white = reef.foam(&w, self.idx, self.pos.z, t + dt) > if broken > 0.5 { 0.25 } else { 0.6 };
+        if white {
+            let push = DVec3::new(p.u, 0.0, 0.0);
+            self.vel += (push - self.vel) * (1.6 * dt * (1.0 - 0.9 * under));
+        }
+        self.pos += self.vel * dt;
+        self.speed_water = rel.length();
+        self.top_speed = self.top_speed.max(self.vel.length());
+
+        // back onto the water; a diver comes up through whatever is on top
+        self.idx = if under > 0.3 { reef.index_at(&w, self.pos.x, self.pos.z, t + dt) } else { Self::project(reef, &w, self.idx, self.pos, t + dt) };
+        let s = reef.profile(&w, self.idx, self.pos.z, t + dt);
+        (self.pos.x, self.pos.y) = (s.x, s.y);
+
+        // straight down a steep face with the weight forward puts the nose under
+        let dig = (-fwd.y - 0.72 + 0.10 * self.weight.x).max(0.0) * 9.0 * (speed / 6.0).min(1.0);
+        self.pearl = (self.pearl + (dig - 0.8) * dt).clamp(0.0, 1.0);
+        self.balance = (self.balance + if white { 0.4 - 0.95 * crate::smoothstep(1.5, 4.0, p.u.abs()) * (1.0 - under) } else { 0.4 } * dt).min(1.0);
+        self.end = if under > 0.3 {
+            None
+        } else if steep < 0.10 && broken < 0.5 {
+            Some(End::Pitched)
+        } else if self.pearl >= 1.0 {
+            Some(End::Pearl)
+        } else if self.balance <= 0.0 {
+            Some(End::Whitewater)
+        } else {
+            None
+        };
+        if self.end.is_some() {
+            self.fall = Some(Fall { pos: self.pos + n * 0.3, vel: self.vel * 0.9 + DVec3::Y * 1.5, angle: 1.2, age: 0.0 });
+        } else if c.stand && under < 0.1 && (self.gliding() || self.speed_water > 4.0) {
+            self.stage = Stage::Up;
+            self.time = 1e-9;
+            self.crouch = Spring::at(1.0);
+            self.lean = Spring::default();
+            self.balance = 1.0;
+            self.line = f64::NAN;
+            self.steered = false;
+            self.stale = true;
         }
     }
 
@@ -215,6 +449,9 @@ impl Surfer {
             self.roll += (0.25 * (self.time * 5.0).sin() - self.roll) * 2.0 * dt;
             return;
         }
+        if self.stage == Stage::Prone {
+            return self.paddle(reef, t, dt, input.unwrap_or_default());
+        }
         let w = self.wave;
         let (z, h) = (self.pos.z, 0.1);
         let at = |i: f64, z: f64| reef.profile(&w, i, z, t);
@@ -230,6 +467,10 @@ impl Surfer {
         self.ahead = z - reef.pocket_z(&w, t);
         let peel = (reef.pocket_z(&w, t + 0.1) - reef.pocket_z(&w, t - 0.1)) / 0.2;
         self.gaining = self.vel.z - peel;
+        let run = 8.0 / (reef.delay(&w, z + 6.0) - reef.delay(&w, z - 2.0)).max(0.2);
+        let keep = 0.55 * w.c0;
+        self.aim = keep.atan2(run) - keep.atan2(9.2);
+        self.lead = w.t + reef.delay(&w, z + 0.9 * self.vel.z) - (t + 0.9);
         let c = input.unwrap_or_else(|| self.pilot());
 
         // --- rider ---
@@ -244,6 +485,7 @@ impl Surfer {
         let radius = RADIUS * (1.0 - 0.35 * (-self.weight.x).max(0.0));
         // the tightest turn the rail can draw limits how far the rider can lean and not fall in
         let max = (speed * speed * 0.8 / (radius * gn)).atan().min(MAX_LEAN);
+        self.intent.follow(c.lean.clamp(-1.0, 1.0), 9.0, dt);
         self.lean.follow((c.lean * MAX_LEAN).clamp(-max, max), 6.5, dt);
         self.weight.follow(c.weight.clamp(-1.0, 1.0), 6.0, dt);
         let up_yet = (self.time / POP_UP).min(1.0);
@@ -356,7 +598,12 @@ impl Surfer {
             let s = reef.profile(w, i, p.z, t);
             (s.x - p.x).powi(2) + (s.y - p.y).powi(2)
         };
-        (-24..25).map(|k| from + k as f64 * 0.25).min_by(|a, b| dist(*a).total_cmp(&dist(*b))).unwrap()
+        let near = (-24..25).map(|k| from + k as f64 * 0.25).min_by(|a, b| dist(*a).total_cmp(&dist(*b))).unwrap();
+        // then the exact foot of the perpendicular, or the board sticks to the mesh where it is coarse
+        let (a, b) = (reef.profile(w, near - 0.25, p.z, t), reef.profile(w, near + 0.25, p.z, t));
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let f = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy).max(1e-12);
+        (near - 0.25 + 0.5 * f.clamp(0.0, 1.0)).clamp(0.0, reef.n as f64 - 1.001)
     }
 
     /// The board spans almost two metres of curved water: rest it on the surface at nose and
@@ -385,9 +632,32 @@ impl Surfer {
         (self.pos + up * (lift + self.heave), fwd, up)
     }
 
+    /// The board as it sits in the water: centre and orientation (nose -Z, right +X, deck +Y).
+    pub fn board(&self, reef: &Reef, t: f64) -> (glam::Vec3, glam::Quat) {
+        use glam::{Mat3, Quat};
+        let (at, fwd, up) = self.deck(reef, t);
+        let (fwd, up) = (fwd.as_vec3(), up.as_vec3());
+        let right = fwd.cross(up).normalize();
+        let flat = Quat::from_mat3(&Mat3::from_cols(right, right.cross(fwd), -fwd));
+        let dive = self.dive.x as f32;
+        // a duck dive goes down nose first and comes up nose first
+        let pitch = self.trim as f32 * 0.8 - 1.4 * self.dive.v.clamp(-1.0, 1.0) as f32 * 0.35 - 0.10 * dive;
+        let rot = flat * Quat::from_rotation_z(self.roll as f32) * Quat::from_rotation_x(pitch);
+        // roll about the buried rail, so the board edges in rather than sinking through
+        let slow = 1.0 - crate::smoothstep(1.5, 4.0, self.speed_water) as f32;
+        let lift = 0.05 * (self.roll as f32).sin().abs() - 0.022 + if self.stage == Stage::Prone { 0.125 } else { 0.0 } + slow * (-0.085 - 0.10 * self.sit.x as f32) - 1.15 * dive;
+        (at.as_vec3() + up * lift, rot)
+    }
+
     /// Turn key presses into body movement. A tap leans a little; holding builds to a full
     /// carve. With the lean keys released the surfer trims to hold the line they were on.
     pub fn hands(&mut self, k: Keys, dt: f64) -> Controls {
+        self.stale &= (k.lean != 0.0 || k.weight != 0.0 || k.crouch) && self.time < FIRST_TURN;
+        let k = if self.stale { Keys::default() } else { k };
+        self.steered |= k.lean != 0.0 || k.weight != 0.0 || k.crouch;
+        if self.first_turn() {
+            return self.pilot();
+        }
         let crest = self.wave.crest_h;
         let lean = if k.lean != 0.0 {
             if k.lean.signum() != self.held.signum() {
@@ -406,12 +676,43 @@ impl Surfer {
                 self.line = (self.pos.y / crest).clamp(0.22, 0.82);
             }
             let s = 2.6 / crest;
-            let want = 0.30 + 0.60 * s * (self.pos.y - self.line * crest) + 0.28 * s.sqrt() * self.vel.y;
+            let want = 0.30 + self.aim * ((self.aim - 0.12) / 0.10).clamp(0.0, 1.0) + 0.60 * s * (self.pos.y - self.line * crest) + 0.28 * s.sqrt() * self.vel.y;
             // let a turn finish before easing it onto the line
             let ease = (self.loose / 0.45).min(1.0);
             (self.lean_for((want.clamp(-0.6, 1.2) - self.heading) * 3.5) * ease).clamp(-0.6, 0.6)
         };
-        Controls { lean, weight: k.weight, crouch: if k.crouch { 0.9 } else { 0.3 } }
+        Controls { lean, weight: k.weight, crouch: if k.crouch { 0.9 } else { 0.3 }, ..Default::default() }
+    }
+
+    /// Lying down, not going for a wave: paddle whichever way is held, else sit and wait. Broken
+    /// water is ducked without being asked.
+    pub fn roam(&self, reef: &Reef, k: Keys, t: f64) -> Controls {
+        let (x, z) = k.toward;
+        if k.crouch || self.white_ahead(reef, t) || self.under_lip(reef, t) {
+            return Controls { dive: true, ..Default::default() };
+        }
+        if x == 0.0 && z == 0.0 {
+            return Controls { sit: self.speed_water < 3.0, ..Default::default() };
+        }
+        let turn = self.turn_to(x.atan2(z));
+        Controls { lean: (turn * 1.8).clamp(-1.8, 1.8), stroke: if turn.abs() < 0.9 { 1.0 } else { 0.25 }, help: 1.5, ..Default::default() }
+    }
+
+    /// Steering toward heading `h`, -1..1.
+    fn turn_to(&self, h: f64) -> f64 {
+        use std::f64::consts::{PI, TAU};
+        (((h - self.heading + PI).rem_euclid(TAU) - PI) * 2.0).clamp(-1.0, 1.0)
+    }
+
+    /// Broken water is bearing down on a paddler too slow to run from it.
+    fn white_ahead(&self, reef: &Reef, t: f64) -> bool {
+        self.speed_water < 3.0 && reef.broken(&self.wave, self.pos.z, t) > 0.3 && self.pos.x - reef.crest_x(&self.wave, self.pos.z, t) > -4.0
+    }
+
+    /// A wave that is not being taken is about to throw its lip here.
+    fn under_lip(&self, reef: &Reef, t: f64) -> bool {
+        let (near, due) = (self.pos.x - reef.crest_x(&self.wave, self.pos.z, t), reef.break_point(&self.wave, self.pos.z).1 - t);
+        self.wave.breaks && self.speed_water < 3.0 && (-2.0..8.0).contains(&near) && (-1.5..1.5).contains(&due)
     }
 
     /// Lean command (-1..1) that turns the board at about `turn` rad/s, allowing for the turn
@@ -422,22 +723,101 @@ impl Surfer {
         ((turn - coming).clamp(-2.6, 2.6) * self.speed_water / gn).atan() / MAX_LEAN
     }
 
+    /// Seconds since getting up, 0 while lying down.
+    pub fn time_up(&self) -> f64 {
+        if self.stage == Stage::Up { self.time } else { 0.0 }
+    }
+
+    /// Just up, and the drop is still being made for the player.
+    pub fn first_turn(&self) -> bool {
+        self.stage == Stage::Up && !self.steered && self.time < FIRST_TURN
+    }
+
+    /// The board has been picked up and is sliding down the face: time to stand.
+    pub fn gliding(&self) -> bool {
+        self.vel.x > 0.7 * self.wave.c0 && self.speed_water > 3.0 && self.fwd.y < -0.15
+    }
+
+    /// Catch `wave` (which may still be far out): sit where it will stand up, turn, paddle, go.
+    pub fn catch(&self, reef: &Reef, wave: &Wave, t: f64, go: Go) -> Controls {
+        use std::f64::consts::FRAC_PI_2;
+        let (at, when) = reef.break_point(wave, self.pos.z);
+        let due = when - t;
+        let turn_to = |h: f64| self.turn_to(h);
+        let spot = DVec3::new(at - SIT_OUTSIDE, 0.0, TAKE_OFF_Z);
+        let to = DVec3::new(spot.x - self.pos.x, 0.0, spot.z - self.pos.z);
+        if due > TURN_FROM && self.under_lip(reef, t) {
+            return Controls { dive: true, ..Default::default() };
+        }
+        if due > TURN_FROM {
+            // get to the spot, then sit up and watch the horizon
+            return if to.length() > 5.0 || to.length() > 2.0 && self.sit.x < 0.5 {
+                let turn = turn_to(to.x.atan2(to.z));
+                Controls { lean: turn, stroke: if turn.abs() < 0.8 { 0.8 } else { 0.2 }, help: 1.5, ..Default::default() }
+            } else {
+                Controls { lean: turn_to(-FRAC_PI_2) * 0.5, sit: true, ..Default::default() }
+            };
+        }
+        // broken water bearing down: push under it
+        if self.white_ahead(reef, t) {
+            return Controls { dive: true, ..Default::default() };
+        }
+        let turn = turn_to(FRAC_PI_2);
+        if due > go.lead {
+            return Controls { lean: turn, sit: turn.abs() > 0.3, ..Default::default() };
+        }
+        Controls { lean: turn * 0.6, stroke: 1.0, help: go.help, stand: self.gliding(), ..Default::default() }
+    }
+
+    /// Rehearse catching `wave` with this plan, from here to the first seconds on foot. Higher is
+    /// better: a ride that lasts, stood up for in good time, with little help.
+    pub fn rehearse(&self, reef: &Reef, wave: &Wave, t: f64, go: Go) -> f64 {
+        let mut s = self.clone();
+        let (mut t, dt) = (t, 1.0 / 40.0);
+        if s.wave != *wave {
+            s.change_wave(reef, *wave, t);
+        }
+        s.water = None;
+        let mut stood = None;
+        loop {
+            let due = reef.break_point(wave, s.pos.z).1 - t;
+            let c = (s.stage == Stage::Prone).then(|| s.catch(reef, wave, t, go));
+            s.step(reef, t, dt, c);
+            t += dt;
+            if s.stage == Stage::Prone {
+                if s.end.is_some() || due < -2.0 {
+                    return -2.0 - go.help * 0.1;
+                }
+            } else {
+                let at = *stood.get_or_insert(due);
+                if s.end.is_some() || s.time > 2.5 {
+                    let lasts = if s.end.is_some() { s.time / 2.5 - 1.0 } else { 3.0 };
+                    return lasts - 0.6 * (at - 1.1).abs() - 0.35 * go.help;
+                }
+            }
+        }
+    }
+
     /// Hold a trim line: mid-face, a few metres ahead of the breaking section. Behind that,
     /// drop lower and pump for speed; too far ahead, stall.
     fn pilot(&self) -> Controls {
         let w = &self.wave;
         let k = 2.6 / w.crest_h; // same relative line on every wave size
         // judge the gap by where it will be shortly, as a surfer reads the section
-        let ahead = (self.ahead + 0.9 * self.gaining) * k;
-        let target = 0.50 + if ahead < 5.0 { 0.05 } else { 0.03 } * (ahead - 5.0);
-        let want = 0.28 + 0.75 * k * (self.pos.y - target.clamp(0.30, 0.72) * w.crest_h) + 0.25 * k.sqrt() * self.vel.y;
-        let lean = self.lean_for((want.clamp(-0.7, 1.45) - self.heading) * 4.5);
+        let ahead = 9.2 * self.lead * k;
+        // on a slow section, being early means running out of slope: fade back toward the pocket
+        let slow = ((self.aim - 0.023) / 0.10).clamp(0.0, 1.0);
+        let fade = slow * ((self.lead - 0.75) * 1.8).clamp(0.0, 1.1);
+        let climb = 0.03 * (1.0 - slow);
+        let target = 0.50 - 0.135 * slow + if ahead < 5.0 { 0.05 } else { climb } * (ahead - 5.0);
+        let want = 0.28 + 0.95 * self.aim * slow + fade + 0.92 * k * (self.pos.y - target.clamp(0.30, 0.72) * w.crest_h) + 0.25 * k.sqrt() * self.vel.y;
+        let lean = self.lean_for((want.clamp(-0.7, 1.55) - self.heading) * 4.5);
         let behind = (1.0 - ahead / 5.0).clamp(0.0, 1.0);
         // stay low when loaded up or under the lip, stand taller on the open face
         let mut crouch = 0.35 + 0.30 * (self.load - 1.0) + 0.35 * behind;
         if ahead > 1.5 && ahead < 5.0 {
             crouch += 0.35 * (self.time * 7.0).sin(); // pumping
         }
-        Controls { lean, weight: -((ahead - 8.0) * 0.2).clamp(0.0, ((self.speed_water - 6.0) * 0.3).clamp(0.0, 1.0)), crouch: crouch.clamp(0.05, 1.0) }
+        Controls { lean, weight: -((ahead - 8.0) * 0.2 * (1.0 - slow)).clamp(0.0, ((self.speed_water - 6.0) * 0.3).clamp(0.0, 1.0)), crouch: crouch.clamp(0.05, 1.0), ..Default::default() }
     }
 }

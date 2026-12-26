@@ -16,16 +16,15 @@ use bevy::{
 use surfwave_sim::{
     layer::{H, N},
     patch::SPAN,
-    reef::{D, DZ, Reef, Wave, Z0},
+    reef::{D, DZ, PEAK, Reef, Wave, Z0},
     smoothstep,
 };
 
-const SLOTS: usize = 7;
+const SLOTS: usize = 10;
 const DROPS: u32 = 90000;
 /// Metres of reef behind the landing point that carry spray.
 const SPRAY_REACH: f32 = 48.0;
 const LIVE_DROPS: usize = 6000;
-pub const SHORE_X: f32 = 760.0;
 
 #[derive(Clone, Copy, Default, ShaderType, Debug)]
 struct WaveInfo {
@@ -89,6 +88,10 @@ struct SkyMaterial {
     #[texture(1)]
     #[sampler(2)]
     noise: Handle<Image>,
+    /// The far land, painted by `solver/panorama.cpp`.
+    #[texture(3)]
+    #[sampler(4)]
+    horizon: Handle<Image>,
 }
 
 #[derive(Clone, Default, ShaderType, Debug)]
@@ -222,7 +225,7 @@ fn setup(
     for i in 0..SLOTS {
         commands.spawn((Slot(i), Mesh3d(if i == 0 { fine.clone() } else { coarse.clone() }), MeshMaterial3d(water.add(base.clone())), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
     }
-    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(8000.0).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: Vec4::ZERO, noise })), NoFrustumCulling, NotShadowCaster));
+    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(8000.0).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: Vec4::ZERO, noise, horizon: assets.load("horizon.png") })), NoFrustumCulling, NotShadowCaster));
 
     let m = SprayMaterial { params: default(), tracks: buffers.add(ShaderBuffer::from(reef.tracks.clone())), reef: base.reef.clone() };
     commands.spawn((LipSpray, Mesh3d(meshes.add(droplets(DROPS))), MeshMaterial3d(spray.add(m)), NoFrustumCulling, NotShadowCaster));
@@ -243,7 +246,7 @@ fn droplets(n: u32) -> Mesh {
 fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
     let Some(w) = w else { return WaveInfo { a: vec4(-1.0, 1.0, 0.0, 0.0), b: vec4(1.0, 1.0, 0.0, 0.0), x: Vec4::ZERO } };
     let age = t - w.t;
-    let env = smoothstep(-50.0, -36.0, age) * (1.0 - smoothstep(38.0, 50.0, age)); // fade in far out, fade out in the lagoon
+    let env = smoothstep(-78.0, -60.0, age) * (1.0 - smoothstep(38.0, 50.0, age)); // fade in far out, fade out in the lagoon
     WaveInfo {
         // times are relative to now, so f32 stays precise however long the session runs
         a: vec4(w.layer as f32, w.s as f32, (w.t - t) as f32, w.p as f32),
@@ -254,9 +257,10 @@ fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
 
 fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterMaterial>, &mut Visibility)>, mut mats: ResMut<Assets<WaterMaterial>>) {
     let (surf, reef) = (&s.surf, &s.surf.reef);
-    let live: Vec<&Wave> = surf.waves.iter().filter(|w| **w == surf.focus || (surf.t - w.t).abs() < 50.0).collect();
-    let focus = live.iter().position(|w| **w == surf.focus);
-    // slot 0 is the focus wave, the others follow in order
+    // slot 0, the finely meshed one with live water, is the wave under the surfer
+    let mine = surf.surfer.wave;
+    let live: Vec<&Wave> = surf.waves.iter().filter(|w| **w == mine || (-78.0..50.0).contains(&(surf.t - w.t))).collect();
+    let focus = live.iter().position(|w| **w == mine);
     let order: Vec<usize> = focus.into_iter().chain((0..live.len()).filter(|&i| Some(i) != focus)).collect();
     for (slot, handle, mut vis) in &mut slots {
         let Some(&i) = order.get(slot.0) else {
@@ -266,18 +270,17 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
         *vis = Visibility::Visible;
         let Some(mut m) = mats.get_mut(&handle.0) else { continue };
         let at = |k: Option<usize>| info(reef, k.and_then(|k| live.get(k)).copied(), surf.t);
-        let shift = if slot.0 == 0 { reef.pocket_z(live[i], surf.t).clamp(-250.0, 330.0) } else { 0.0 };
+        let z = surf.surfer.pos.z;
+        let pocket = reef.pocket_z(live[i], surf.t);
+        let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 { 0.5 * (z + pocket) } else { z };
         m.params = WaterParams {
             waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1))],
             chop: surf.sea.chop.map(Vec4::from_array),
             p: vec4(0.0, shift as f32, reef.tunit as f32, reef.dt as f32),
             q: vec4(reef.vert as f32, reef.n as f32, reef.rows as f32, D as f32),
-            r: vec4(Z0 as f32, DZ as f32, SHORE_X, surf.t as f32),
+            r: vec4(Z0 as f32, DZ as f32, 0.0, surf.t as f32),
             // only the ridden wave carries live water
-            live: match &surf.water {
-                Some(p) if slot.0 == 0 => vec4(p.row0 as f32 * H, H, N as f32, SPAN as f32),
-                _ => Vec4::ZERO,
-            },
+            live: if slot.0 == 0 { vec4(surf.water.row0 as f32 * H, H, N as f32, SPAN as f32) } else { Vec4::ZERO },
         };
     }
 }
@@ -291,10 +294,15 @@ fn update_sky(s: Res<Session>, cam: Single<&Transform, (With<Camera3d>, Without<
 
 fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<LipSpray>>, mut mats: ResMut<Assets<SprayMaterial>>) {
     let (surf, reef) = (&s.surf, &s.surf.reef);
-    let f = &surf.focus;
+    // the wave that is breaking nearest to the surfer
+    let landing = |w: &Wave| reef.pocket_z(w, surf.t - reef.lip_time(w));
+    let breaking = |w: &&Wave| w.breaks && landing(w) > PEAK + 0.5 && landing(w) < 420.0;
+    let near = |w: &Wave| (landing(w) - surf.surfer.pos.z).abs();
+    let found = surf.waves.iter().filter(breaking).min_by(|a, b| near(a).total_cmp(&near(b)));
+    let on = found.is_some();
+    let f = found.unwrap_or(&surf.focus);
     let l = &reef.layers[f.layer];
-    let z = reef.pocket_z(f, surf.t - reef.lip_time(f));
-    let on = f.breaks && z > -280.0 && z < 420.0;
+    let z = landing(f);
     if let Some(mut m) = mats.get_mut(&q.0) {
         m.params = SprayParams {
             a: vec4(f.layer as f32, f.s as f32, (f.t - surf.t) as f32, f.p as f32),
@@ -309,13 +317,7 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
 /// Copy the live water and its droplets to the GPU.
 fn update_live(s: Res<Session>, mut live: ResMut<Live>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut mats: ResMut<Assets<DropMaterial>>) {
     let live = &mut *live;
-    let Some(p) = &s.surf.water else {
-        if let Some(mut b) = buffers.get_mut(&live.drops) {
-            b.clear();
-            b.extend(std::iter::repeat_n([0.0f32; 4], LIVE_DROPS));
-        }
-        return;
-    };
+    let p = &s.surf.water;
     if let Some(mut b) = buffers.get_mut(&live.layer) {
         b.clear();
         b.extend(p.layer.eta.iter().zip(&p.layer.foam).map(|(e, f)| [*e, *f]));

@@ -117,6 +117,13 @@ impl Patch {
         p
     }
 
+    /// The surfer has moved over to another wave: start its water afresh, keep the droplets.
+    pub fn rebase(&mut self, reef: &Reef, s: &Surfer, t: f64) {
+        let drops = std::mem::take(&mut self.drops);
+        *self = Self::new(reef, s, t);
+        self.drops = drops;
+    }
+
     fn z(&self, r: usize) -> f64 {
         (self.row0 + r as i64) as f64 * H as f64
     }
@@ -213,7 +220,10 @@ impl Patch {
                 sum += p * H * H;
             }
         });
-        let scale = (MASS * s.load * G) as f32 / sum.max(1e-3);
+        // at rest the hull and body displace their weight themselves; the dent in the open surface
+        // is only part of it. A diver leaves the surface alone.
+        let slow = 1.0 - 0.6 * (1.0 - crate::smoothstep(1.5, 4.0, s.speed_water));
+        let scale = (MASS * s.load * G * slow * (1.0 - s.dive.x.clamp(0.0, 1.0))) as f32 / sum.max(1e-3);
         self.press.iter_mut().for_each(|p| *p *= scale);
         Some(h)
     }
@@ -235,10 +245,11 @@ impl Patch {
                 churn.push(q);
             }
         });
-        let work = (0.35 + s.side_force.abs() / 12.0 + 2.0 * s.slip.abs()) * s.speed_water / 8.0;
+        let moving = crate::smoothstep(1.5, 4.5, s.speed_water);
+        let work = (0.35 + s.side_force.abs() / 12.0 + 2.0 * s.slip.abs()) * s.speed_water / 8.0 * moving;
         for q in churn {
             let f = &mut self.layer.foam[q];
-            *f = f.max((0.25 + work as f32 * 0.35).min(0.95));
+            *f = f.max(((0.25 + work as f32 * 0.35) * moving as f32).min(0.95));
         }
         let probe = |d: f32| self.layer.height(h.r + d * h.fr / H, (N / 2) as f32 + d * h.fc / H).0 as f64;
         Feel {
@@ -266,6 +277,9 @@ impl Patch {
                     throw(f.pos.as_vec3(), Vec3::new(0.0, 3.5, 0.0) + f.vel.as_vec3() * 0.3, 2.6, 0.022);
                 }
             }
+            return;
+        }
+        if s.stage == crate::surfer::Stage::Prone && s.speed_water < 3.5 {
             return;
         }
         let work = (((s.side_force.abs() - 3.0) / 11.0).max(0.0) + 4.0 * (s.slip.abs() - 0.10).max(0.0)) * s.speed_water / 9.0;
@@ -367,6 +381,9 @@ impl Hull {
                 let r = self.r.round() as isize + dr;
                 let c = (N / 2) as isize + dc;
                 let (y, x) = ((r as f32 - self.r) * H, dc as f32 * H);
+                if !(1..N as isize - 1).contains(&r) {
+                    continue;
+                }
                 f(r as usize * N + c as usize, x * self.fc + y * self.fr, x * self.fr - y * self.fc);
             }
         }
