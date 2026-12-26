@@ -1,0 +1,14 @@
+[workspace]
+members = ["sim", "game", "gpubench"]
+default-members = ["game"]
+resolver = "3"
+
+# Dependencies fully optimised even in dev builds, our own code lightly so.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+[profile.dev.package.surfwave-sim]
+opt-level = 3

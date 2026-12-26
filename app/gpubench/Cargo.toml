@@ -1,0 +1,10 @@
+[package]
+name = "gpubench"
+version = "0.1.0"
+edition = "2024"
+description = "How much 3D particle water can this GPU move? MLS-MPM dam break, headless."
+
+[dependencies]
+wgpu = "30.0.2"
+pollster = "*"
+bytemuck = "1"

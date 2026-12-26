@@ -1,0 +1,252 @@
+// The sea. One mesh per wave; neighbouring waves share a seam halfway between their crests.
+// surf() mirrors Reef::profile in the sim crate.
+import super::sky::{sky, SUN, SUN_COLOR, HORIZON};
+import bevy_pbr::render::view_transformations::position_world_to_clip;
+import bevy_pbr::render::mesh_view_bindings::view;
+
+struct WaveInfo {
+    a: vec4<f32>, // library layer (-1 = none), scale, break time from now, along-reef slowness
+    b: vec4<f32>, // speed before, speed after, height factor, last row
+    x: vec4<f32>, // solver x of the breaking crest, row where the lip lands
+}
+struct Water {
+    waves: array<WaveInfo, 3>,   // this wave, the one ahead (shoreward), the one behind
+    chop: array<vec4<f32>, 16>,  // wind sea: kx, kz, amplitude, omega
+    p: vec4<f32>,                // unused, z shift, tunit, dt
+    q: vec4<f32>,                // row of "vertical", points per row, rows, D
+    r: vec4<f32>,                // reef z0, reef dz, shore x, session time
+    live: vec4<f32>,             // live water: z of row 0, cell size, cells per side (0 = off), arc stride
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> w: Water;
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> points: array<vec4<f32>>; // x, y, u, v
+@group(constants::MATERIAL_BIND_GROUP) @binding(2) var<storage, read> extra: array<vec2<f32>>;  // label, foam
+@group(constants::MATERIAL_BIND_GROUP) @binding(3) var<storage, read> crest: array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(4) var<storage, read> reef: array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var noise: texture_2d<f32>; // soft, cellular, slope x, slope z
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var samp: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> layer: array<vec2<f32>>; // height, foam
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> arc: array<f32>;         // per row: first index, then columns
+
+struct Out {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) tangent: vec3<f32>,
+    @location(3) uv: vec2<f32>,        // metres, moves with the water
+    @location(4) foam_thin: vec2<f32>,
+    @location(5) live: vec3<f32>,      // column, row on the live grid; 1 where it applies
+}
+
+// Column of profile point i on live row r, or -1.
+fn arc_at(r: i32, i: i32) -> f32 {
+    let stride = i32(w.live.w);
+    let k = i - i32(arc[r * stride]);
+    if k < 0 || k >= stride - 1 { return -1.0; }
+    return arc[r * stride + 1 + k];
+}
+// Height and foam of the live water, smoothly interpolated.
+fn live_at(c: vec2<f32>) -> vec2<f32> {
+    let n = i32(w.live.z);
+    let q = clamp(c, vec2<f32>(0.0), vec2<f32>(f32(n) - 1.001));
+    let i = vec2<i32>(q);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(q));
+    let k = i.y * n + i.x;
+    return mix(mix(layer[k], layer[k + 1], f.x), mix(layer[k + n], layer[k + n + 1], f.x), f.y);
+}
+
+fn edge(z: f32) -> f32 {
+    let n = arrayLength(&reef);
+    let f = clamp((z - w.r.x) / w.r.y, 0.0, f32(n) - 1.001);
+    let i = u32(f);
+    return mix(reef[i], reef[i + 1u], f - f32(i));
+}
+fn to_x(k: u32, x: f32, row: f32, r: f32) -> f32 {
+    let v = w.waves[k];
+    let speed = select(v.b.y, v.b.x, row < r);
+    return (x - v.x.x) * w.q.w * v.a.y + v.x.x * w.q.w + (row - r) * w.p.w * w.p.z * sqrt(v.a.y) * speed;
+}
+fn row_of(k: u32, z: f32, e: f32) -> f32 {
+    let v = w.waves[k];
+    let row = w.q.x + (-v.a.z - e / v.b.x - v.a.w * z) / (w.p.z * sqrt(v.a.y) * w.p.w);
+    // broken water is ragged along the crest (as Reef::row_at)
+    let rag = 2.6 * sin(z * 1.9) + 1.6 * sin(z * 4.3 + 1.0) + 2.2 * sin(z * 0.83 + 2.0);
+    return row + rag * smoothstep(v.x.y, v.x.y + 24.0, row);
+}
+fn crest_x(k: u32, z: f32, e: f32) -> f32 {
+    let row = row_of(k, z, e);
+    let r = clamp(row, 0.0, w.waves[k].b.w);
+    let i = u32(w.waves[k].a.x) * u32(w.q.z) + u32(r);
+    return to_x(k, mix(crest[i], crest[i + 1u], fract(r)), row, r) + e;
+}
+
+struct Surf { p: vec3<f32>, label: f32, foam: f32 }
+fn surf(i_in: i32, z: f32) -> Surf {
+    let n = i32(w.q.y);
+    let i = clamp(i_in, 0, n - 1);
+    let e = edge(z);
+    let row = row_of(0u, z, e);
+    let r = clamp(row, 0.0, w.waves[0].b.w);
+    let k = (u32(w.waves[0].a.x) * u32(w.q.z) + u32(r)) * u32(n) + u32(i);
+    let p = mix(points[k].xy, points[k + u32(n)].xy, fract(r));
+    let x = mix(extra[k], extra[k + u32(n)], fract(r));
+    let secs = max(row - r, 0.0) * w.p.w * w.p.z;
+    let die = exp(-secs / 9.0); // bores and small swells fade across reef flat and lagoon
+    var far = 0.0;              // stretch the ends out to the horizon
+    if i == 0 { far = -3000.0; }
+    if i == n - 1 { far = 3000.0; }
+    var o: Surf;
+    o.p = vec3<f32>(to_x(0u, p.x, row, r) + e + far, p.y * w.q.w * w.waves[0].a.y * w.waves[0].b.z * die, z);
+    o.label = to_x(0u, x.x, row, r) + e + far;
+    o.foam = x.y * die * step(w.q.x, w.waves[0].b.w);
+    return o;
+}
+
+@vertex
+fn vertex(@location(0) v: vec3<f32>) -> Out {
+    let i = i32(v.x + 0.5);
+    let z = v.z + w.p.y;
+    let spacing = v.y; // along-crest mesh spacing here
+    let s = surf(i, z);
+    var p = s.p;
+    let along = surf(i + 1, z).p - surf(i - 1, z).p;
+    let dz = max(0.12, spacing * 0.5);
+    let across = surf(i, z + dz).p - surf(i, z - dz).p;
+    var n = normalize(cross(across, along));
+
+    // share the sea with the neighbouring waves
+    let e = edge(z);
+    let me = crest_x(0u, z, e);
+    var hi = 1e6;
+    var lo = -1e6;
+    if w.waves[1].a.x >= 0.0 { hi = 0.5 * (me + crest_x(1u, z, e)) + 0.3; }
+    if w.waves[2].a.x >= 0.0 { lo = 0.5 * (me + crest_x(2u, z, e)) - 0.3; }
+    let inside = min(p.x - lo, hi - p.x);
+    p.x = clamp(p.x, lo, max(lo, hi));
+    let seam = smoothstep(0.0, 12.0, inside);
+    p.y *= seam;
+    n = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), n, seam));
+
+    // wind chop, calmed where the face goes steep and on the stretched ends
+    var calm = smoothstep(0.55, 0.95, n.y) * smoothstep(0.0, 4.0, inside) / (1.0 + max(spacing - 0.6, 0.0) * 0.8);
+    calm *= smoothstep(4.0, 16.0, f32(min(i, i32(w.q.y) - 1 - i)));
+    var h = 0.0;
+    var g = vec2<f32>(0.0);
+    for (var k = 0u; k < 16u; k++) {
+        let c = w.chop[k];
+        let ph = dot(c.xy, p.xz) - c.w * w.r.w + f32(k) * 2.4;
+        h += c.z * sin(ph);
+        g += c.z * c.xy * cos(ph);
+    }
+    p.y += h * calm;
+    n = normalize(n - vec3<f32>(g.x, 0.0, g.y) * calm);
+
+    var o: Out;
+    o.live = vec3<f32>(0.0);
+    let row = (z - w.live.x) / w.live.y;
+    if w.live.z > 0.0 && row >= 0.0 && row < w.live.z - 1.0 {
+        let a = arc_at(i32(row), i);
+        let b = arc_at(i32(row) + 1, i);
+        if a >= 0.0 && b >= 0.0 {
+            let c = vec2<f32>(mix(a, b, fract(row)), row);
+            let rim = min(min(c.x, c.y), w.live.z - 1.0 - max(c.x, c.y));
+            o.live = vec3<f32>(c, smoothstep(0.0, 8.0, rim));
+            p += n * live_at(c).x * o.live.z;
+        }
+    }
+    // broken water is lumpy at every scale: roughen it, moving with the foam
+    let white = smoothstep(0.35, 0.9, s.foam) * seam;
+    if white > 0.0 && spacing < 2.5 {
+        let q = vec2<f32>(s.label, z);
+        let t = w.r.w;
+        let lump = textureSampleLevel(noise, samp, q * 0.09 + t * 0.05, 1.0).r * 0.9
+                 + textureSampleLevel(noise, samp, q * 0.31 - t * vec2<f32>(0.11, 0.07), 1.0).r * 0.6 - 0.72;
+        p += (n * 0.75 + vec3<f32>(0.15, 0.5, 0.0)) * lump * white * 0.75;
+    }
+    o.clip = position_world_to_clip(p);
+    o.world = p;
+    o.normal = n;
+    let t = along + vec3<f32>(1e-4, 0.0, 0.0);
+    o.tangent = normalize(t - n * dot(t, n));
+    o.uv = vec2<f32>(mix(p.x, s.label, smoothstep(0.0, 40.0, inside)), z);
+    o.foam_thin = vec2<f32>(s.foam, smoothstep(0.18, 0.62, p.y / w.q.w));
+    return o;
+}
+
+fn water_depth(p: vec2<f32>) -> f32 {
+    let u = (p.x - edge(p.y)) / w.q.w;
+    var d = w.q.w * mix(1.0, 0.35, smoothstep(14.0, 19.2, u)) + max(14.0 - u, 0.0) * w.q.w * 0.16;
+    d = mix(d, 4.5, smoothstep(34.0, 42.0, u)); // lagoon behind the reef flat
+    return clamp(min(d, (w.r.z - p.x) * 0.05), 0.0, 60.0);
+}
+fn tex(uv: vec2<f32>) -> vec4<f32> { return textureSample(noise, samp, uv); }
+
+@fragment
+fn fragment(in: Out) -> @location(0) vec4<f32> {
+    let time = w.r.w;
+    let to_eye = view.world_position.xyz - in.world;
+    let dist = length(to_eye);
+    let V = to_eye / dist;
+    var n = normalize(in.normal);
+    let T = normalize(in.tangent - n * dot(in.tangent, n));
+    let B = cross(T, n);
+
+    let uv = in.uv;
+    let r1 = tex(uv * 0.11 + time * vec2<f32>(0.021, 0.013)).ba * 2.0 - 1.0;
+    let r2 = tex(uv.yx * vec2<f32>(0.37, 0.29) - time * vec2<f32>(0.03, -0.022)).ba * 2.0 - 1.0;
+    let d = (r1 * 0.22 + r2 * 0.14) / (1.0 + dist * 0.012);
+    n = normalize(n - T * d.x - B * d.y);
+    var live_foam = 0.0;
+    if in.live.z > 0.0 {
+        let c = in.live.xy;
+        let e = 0.6;
+        let slope = vec2<f32>(live_at(c + vec2<f32>(e, 0.0)).x - live_at(c - vec2<f32>(e, 0.0)).x,
+                              live_at(c + vec2<f32>(0.0, e)).x - live_at(c - vec2<f32>(0.0, e)).x) / (2.0 * e * w.live.y);
+        let along = vec3<f32>(0.0, 0.0, 1.0) - n * n.z;
+        n = normalize(n - (T * slope.x + normalize(along) * slope.y) * in.live.z);
+        live_foam = live_at(c).y * in.live.z;
+    }
+
+    let ns = tex(uv * 0.16).g * 0.6 + tex(uv * 0.7).g * 0.4;
+    let h = water_depth(in.world.xz);
+    var foam = smoothstep(0.75 - in.foam_thin.x, 1.05 - in.foam_thin.x * 0.9, ns + 0.05) * step(0.01, in.foam_thin.x);
+    if live_foam > 0.01 {
+        // broken into bubbles at the water's own scale
+        let fine = tex(uv * 0.9).g * 0.5 + tex(uv * 2.3).g * 0.5;
+        foam = max(foam, 0.92 * smoothstep(1.0 - live_foam * 0.75, 1.28 - live_foam * 0.62, fine + 0.22));
+    }
+    foam = max(foam, 0.8 * (1.0 - smoothstep(0.0, 0.5, h + ns * 0.3 - 0.2))); // shore break
+
+    // coral seen through clear Pacific water
+    let bp = in.world.xz + d * h * 1.2 - V.xz / max(V.y, 0.35) * h * 0.4;
+    let spur = tex(vec2<f32>(bp.x * 0.006, bp.y * 0.045)).r;
+    let clump = tex(bp * 0.021).r * 0.6 + tex(bp * 0.11).r * 0.4;
+    var bottom = mix(vec3<f32>(0.10, 0.075, 0.035), vec3<f32>(0.34, 0.27, 0.15), smoothstep(0.38, 0.66, clump * 0.65 + spur * 0.35));
+    let lagoon = smoothstep(30.0, 42.0, (in.world.x - edge(in.world.z)) / w.q.w);
+    bottom = mix(bottom, vec3<f32>(0.62, 0.56, 0.42), lagoon * smoothstep(0.35, 0.5, clump));
+    let path = (h + max(in.world.y, 0.0)) * 1.9;
+    let trans = exp(-vec3<f32>(0.42, 0.075, 0.05) * path);
+    let deep = vec3<f32>(0.002, 0.050, 0.115);
+    var body = bottom * trans * 1.1 + deep * (1.0 - trans.g * trans.b);
+    // light coming through the thin upper wave
+    let thin = in.foam_thin.y;
+    let through = 0.55 + 0.45 * max(dot(-V, SUN), 0.0);
+    body = mix(body, vec3<f32>(0.015, 0.36, 0.37) * through, thin * 0.65);
+
+    // mirror of the sky; reflections that point down see water instead
+    let R = reflect(-V, n);
+    let up = smoothstep(-0.25, 0.08, R.y);
+    let mirror = mix(body * 0.9, sky(normalize(vec3<f32>(R.x, max(R.y, 0.015), R.z)), time, 1.5, noise, samp), up);
+    let fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0);
+    var col = mix(body, min(mirror, vec3<f32>(6.0)), fres);
+    let H = normalize(V + SUN);
+    col += SUN_COLOR * pow(max(dot(n, H), 0.0), 700.0) * 5.0 * step(0.0, dot(n, SUN)) * (1.0 - thin);
+
+    // foam is lit by its real lumps, taken from the geometry on screen
+    let facet = normalize(cross(dpdy(in.world), dpdx(in.world)));
+    let lumpy = normalize(mix(n, facet * sign(dot(facet, n)), 0.7));
+    let fn_ = normalize(lumpy - (T * (r1.x + r2.x) + B * (r1.y + r2.y)) * 0.6);
+    let white = vec3<f32>(0.86, 0.91, 0.94) * (0.56 + 0.52 * max(dot(fn_, SUN), 0.0)) * (0.74 + 0.36 * smoothstep(0.25, 0.8, ns));
+    col = mix(col, white, clamp(foam, 0.0, 1.0));
+    col = mix(HORIZON, col, exp(-dist * 0.00022));
+    return vec4<f32>(col, 1.0);
+}

@@ -1,0 +1,10 @@
+godot/.godot/
+solver/breaker
+solver/*.bin
+solver/*.log
+solver/lib/
+app/target/
+solver/whitewater
+__pycache__/
+.DS_Store
+.claude/settings.local.json

@@ -1,0 +1,8 @@
+[package]
+name = "surfwave"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+surfwave-sim = { path = "../sim" }
+bevy = "0.20.1"
