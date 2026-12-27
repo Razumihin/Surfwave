@@ -2,22 +2,27 @@
 //!
 //! Test flags: --shots <dir> saves staged scenes and quits (--scenes tube,drone only those); --live <dir> plays normally for a
 //! minute, saving a picture every few seconds; --horizon <dir> looks all round from low and high
-//! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame times
+//! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame and graphics card times
 //! without vsync and quits, of riding or with --flight of the flight over the scenery; --swell <n> picks the starting swell and with it the place, --place <n>
 //! another place; --surfer man|woman picks who surfs.
 mod control;
+mod cumulus;
 mod lab;
+mod lens;
 mod menu;
 mod noise;
 mod place;
 mod rider;
 mod scenery;
+mod sky;
 mod view;
 mod water;
 mod world;
 
 use bevy::{
+    diagnostic::DiagnosticsStore,
     prelude::*,
+    render::diagnostic::RenderDiagnosticsPlugin,
     render::view::screenshot::{Screenshot, save_to_disk},
     window::{PresentMode, WindowLevel, WindowResolution},
 };
@@ -92,10 +97,11 @@ fn main() {
     {
         place::arrive(&mut surf, p, 11);
     }
+    let bench = test.bench;
     let who = after("--surfer").and_then(|n| PEOPLE.iter().position(|p| *p == n)).unwrap_or(0);
     surf.send(who);
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window { title: "Surfwave".into(), resolution: WindowResolution::new(1280, 720), present_mode, focused: !watch || test.bench,
                 // a covered window is not drawn, and saves black pictures
                 window_level: if watch && !test.bench { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal }, ..default() }),
@@ -104,12 +110,15 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch, paused: false, camera: if watch { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
         .insert_resource(test)
-        .add_plugins((water::WaterPlugin, world::WorldPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
+        .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
         .add_systems(Startup, move |mut s: ResMut<Session>| if !watch || menu { menu::open(&mut s) })
         .add_systems(Update, (control::keys, test_run, advance).chain())
         .add_systems(PreUpdate, work_menu.after(bevy::input::InputSystems))
-        .add_systems(PostUpdate, look_round.before(TransformSystems::Propagate))
-        .run();
+        .add_systems(PostUpdate, look_round.before(TransformSystems::Propagate));
+    if bench {
+        app.add_plugins(RenderDiagnosticsPlugin);
+    }
+    app.run();
 }
 
 fn advance(mut s: ResMut<Session>, time: Res<Time>, test: Res<TestRun>) {
@@ -127,7 +136,7 @@ fn advance(mut s: ResMut<Session>, time: Res<Time>, test: Res<TestRun>) {
     }
 }
 
-fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>) {
+fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, time: Res<Time<Real>>, gpu: Res<DiagnosticsStore>, mut exit: MessageWriter<AppExit>) {
     t.frame += 1;
     if let Some(dir) = t.shots.clone() {
         const EVERY: u32 = 80;
@@ -280,6 +289,13 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
         if t.times.len() >= if t.flight { 900 } else { 600 } || t.frame > 20000 && !t.times.is_empty() {
             t.times.sort_by(f32::total_cmp);
             let n = t.times.len();
+            // what the graphics card spent, which a display that caps the frame rate cannot hide
+            let mut passes: Vec<(f64, String)> = gpu.iter().filter(|d| d.path().as_str().ends_with("elapsed_gpu")).filter_map(|d| Some((d.average()?, d.path().to_string()))).collect();
+            passes.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (ms, path) in passes.iter().take(12) {
+                info!("bench: {ms:6.3} ms {path}");
+            }
+            info!("bench: graphics card {:.2} ms", passes.iter().map(|p| p.0).sum::<f64>());
             info!("bench: median {:.2} ms, 99th percentile {:.2} ms ({:.0} fps median)", t.times[n / 2], t.times[n * 99 / 100], 1000.0 / t.times[n / 2]);
             exit.write(AppExit::Success);
         }

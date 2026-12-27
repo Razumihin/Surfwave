@@ -1,6 +1,6 @@
 //! Light, and the coast behind the lagoon: beach, plants, a bluff, a few houses. What it is made of
 //! and what stands on it comes from Blender (`scenery/`); everything further inland is one picture on the sky dome (`solver/panorama.cpp`).
-use crate::{Session, noise, place::{PLACES, Place, Style}, scenery::{Model, Shade, along, models, picture}};
+use crate::{Session, noise, place::{PLACES, Place, Style}, scenery::{Model, Shade, along, models, picture}, sky::Sky};
 use bevy::{
     asset::RenderAssetUsages,
     camera::primitives::Aabb,
@@ -493,7 +493,7 @@ fn growth(place: &Place) -> Stand {
     b
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<LandMaterial>>, mut plants: ResMut<Assets<PlantMaterial>>, mut images: ResMut<Assets<Image>>) {
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<LandMaterial>>, mut plants: ResMut<Assets<PlantMaterial>>, mut images: ResMut<Assets<Image>>, sky: Res<Sky>) {
     commands.spawn((
         DirectionalLight { illuminance: 4200.0, color: Color::srgb(1.0, 0.95, 0.86), shadow_maps_enabled: true, ..default() },
         Transform::default(), // turned by view::light
@@ -507,7 +507,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut mats: Res
         (coasts, stands, pictures.map(|p| p.join().unwrap()))
     });
     let [ground, shape, built, sheet] = pictures.map(|p| images.add(p));
-    let noise = images.add(noise::texture());
+    let noise = sky.noise.clone();
     let leaves = plants.add(PlantMaterial { params: Vec4::ZERO, sheet });
     for (i, (coast, stand)) in coasts.into_iter().zip(stands).enumerate() {
         let look = mats.add(LandMaterial { params: vec4(0.0, i as f32, 0.0, 0.0), noise: noise.clone(), ground: ground.clone(), shape: shape.clone(), built: built.clone(), shade: images.add(stand.shade.image()) });

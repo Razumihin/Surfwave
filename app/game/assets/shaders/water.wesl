@@ -1,6 +1,6 @@
 // The sea. One mesh per wave; neighbouring waves share a seam halfway between their crests.
 // surf() mirrors Reef::profile in the sim crate, but for raggedness finer than the mesh.
-import super::sky::{sky, sun_dir, SUN_COLOR, haze, overcast};
+import super::sky::{sky, sun_dir, SUN_COLOR, haze, overcast, sunlit, distance_colour};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -27,6 +27,10 @@ struct Water {
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var noise: texture_2d<f32>; // soft, cellular, slope x, slope z
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var samp: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> layer: array<vec2<f32>>; // height, foam
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var pictures: texture_2d_array<f32>; // the sky (skymap.wesl)
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var smooth_: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var inner: texture_3d<f32>; // light inside the clouds
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var tiled: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> arc: array<f32>;         // per row: first index, then columns
 
 struct Out {
@@ -543,6 +547,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         foam = max(foam, 0.95 * smoothstep(1.0 - wash, 1.25 - wash * 0.7, ns + 0.28));
     }
 
+    // shadows of the clouds
+    let lit_by_sun = sunlit(in.world, inner, tiled);
     // coral seen through clear Pacific water
     let bp = in.world.xz + d * h * 1.2 - V.xz / max(V.y, 0.35) * h * 0.4;
     let spur = tex(vec2<f32>(bp.x * 0.006, bp.y * 0.045)).r;
@@ -563,6 +569,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let thin = in.foam_thin.y;
     let through = 0.55 + 0.45 * max(dot(-V, sun_dir()), 0.0);
     body = mix(body, mix(vec3<f32>(0.015, 0.36, 0.37), vec3<f32>(0.045, 0.165, 0.185), cold) * through, thin * 0.65);
+    body *= 0.45 + 0.55 * lit_by_sun;
     // ripples focus the light that comes up through them
     body *= clamp(1.0 + 0.9 * dot(d, sunward), 0.8, 1.35);
 
@@ -571,7 +578,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let up = smoothstep(-0.25, 0.08, R.y);
     // rough water shows the side of its ripples that is turned to the eye, which mirrors higher sky
     R.y = max(sqrt(R.y * R.y + 0.6 * rough * rough), 0.015);
-    var mirror = sky(normalize(R), time, 1.5 + 14.0 * rough, noise, samp);
+    var mirror = sky(normalize(R), log2(1.0 + 700.0 * rough), pictures, smooth_).rgb;
     // under the lip only the open end of the tube is bright
     mirror = mix(mirror, body * 1.1, lip * (1.0 - smoothstep(0.45, 0.85, R.z * sign(in.world.z - PEAK))));
     mirror = mix(body * 0.9, mirror, up);
@@ -580,7 +587,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     var col = mix(body, min(mirror, vec3<f32>(6.0)), fres);
     let H = normalize(V + sun_dir());
     let gloss = 700.0 / (1.0 + 350.0 * rough * rough);
-    col += SUN_COLOR * pow(max(dot(n, H), 0.0), gloss) * gloss / 140.0 * step(0.0, dot(n, sun_dir())) * (1.0 - thin) * (1.0 - lip);
+    col += lit_by_sun * SUN_COLOR * pow(max(dot(n, H), 0.0), gloss) * gloss / 140.0 * step(0.0, dot(n, sun_dir())) * (1.0 - thin) * (1.0 - lip);
 
     // Foam is lit by its lumps, worked out for every pixel as the mesh is too coarse for them, and by
     // the heaps of bubbles on them. The hollows between lie in their own shade.
@@ -603,13 +610,13 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         let heaps = mix(0.78 + 0.32 * smoothstep(0.25, 0.8, ns), 0.72 + 0.42 * smoothstep(0.34, 0.66, solid.y), deep_foam);
         let sunny = clamp((dot(fn_, sun_dir()) + 0.25) / 1.25 + 1.1 * relief, 0.0, 1.2);
         // light scatters about inside thick foam, and comes through where it is thin
-        let sun = max(mix(sunny, 0.62, 0.35 * deep_foam), 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast());
+        let sun = max(mix(sunny, 0.62, 0.35 * deep_foam), 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast()) * lit_by_sun;
         let shade = mix(haze(), vec3<f32>(0.62, 0.70, 0.76), 0.55) * (0.80 + 0.20 * fn_.y);
         let white = 0.94 * (shade * 0.72 * heaps * (1.0 - 0.38 * hollow) + SUN_COLOR * 0.66 * sun * (1.0 - 0.25 * hollow));
         // under the lip foam gets its light through green water
         let lit = mix(white, mix(vec3<f32>(0.42, 0.80, 0.78), vec3<f32>(0.52, 0.63, 0.66), cold) * (0.75 + 0.35 * heaps + 1.5 * relief) * through, lip * 0.8);
         col = mix(col, lit, clamp(foam, 0.0, 1.0));
     }
-    col = mix(haze(), col, exp(-dist * 0.00022));
+    col = mix(distance_colour(-V, pictures, smooth_), col, exp(-dist * 0.00014));
     return vec4<f32>(col, 1.0);
 }

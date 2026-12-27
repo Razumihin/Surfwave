@@ -106,6 +106,30 @@ crawl or flash as the mesh moves. Detail that a mesh drops because it is too wid
   them over a short stretch of the crest (`landing`), and the edge of the lip is torn into fingers (`tip`).
 - Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
 
+## How the sky works
+
+The clouds are marched through afresh for every point of the screen, so they are as sharp as the screen is. That is
+affordable because everything that stays the same at a place is worked out once, when we come to it.
+
+- `cumulus.rs` grows the bodies of the clouds as cumulus grow: towers on a common flat foot, lumps on the towers, lumps on
+  those. It keeps the distance to the nearest cloud in a block 16 km wide that repeats sideways. A cloud made by
+  thresholding noise is a hill with noise on it, and its tops come out as cones.
+- `cumulus.wesl` adds what is finer than the block (32 m): domes with creases, down to the size of a point on the screen,
+  torn feet, sides that dry up.
+- The march is decoupled (after Kulla 2011): it first finds only where the cloud is, leaping as far as the block says it
+  may, then lights two depths in each stretch of cloud. How much cloud lies toward the sun and how much sky is seen has
+  been worked out for the whole block beforehand (`shine` in `skymap.wesl`); only the last 60 m are looked up in detail.
+- The sun stands still and the wind carries the clouds along whole, so that light stays true. They always leave a gap at
+  the sun, as the light on the coast is baked with the sun out. The sea gets their shadows, the land for that reason none.
+- `scenery/cirrus.py` makes the ice cloud: tufts strewn about, each smeared along a wavering wind until its crystals are gone.
+- `air.wesl` is sunlight scattered by air, salt haze and ozone, summed up along the line of sight (after Hillaire 2020).
+- The water mirrors a smaller picture of all this (`sky.wesl`), as does the haze over it. A new one is painted every 3 s, a
+  strip per frame, while the two before it melt into each other, each shifted by the wind to where its clouds are by then.
+- `Light` in `place.rs` sets haziness, cloudiness (over 0.2 the sky is a broken sheet) and strength of each place. `haze` there has to stay close to the
+  horizon of the painted sky, as the far mountains fade into it.
+- `lens.rs` adds what a camera does, before the tone curve: glare when the sun is in view, darker corners, a trace of
+  colour fringe, sharpening and grain.
+
 ## How the land works
 
 Everything on land is modelled by scripts in `scenery/` and rendered in Blender; nothing is downloaded, so there
@@ -116,6 +140,7 @@ are no outside sources or licences. (Photographs on Wikimedia Commons were looke
 | `ground.py` | `ground.png`, `ground_shape.png` | Sand, turf, forest floor, boulders, moss, broken lava and bare rock, built piece by piece on repeating squares and photographed from above: colour and height, slope and shade. |
 | `buildings.py` | `buildings.bin`, `buildings.png` | 20 models: beach houses, lifeguard tower, fales, church, Icelandic houses, fish works, both lighthouses, a trawler, a canoe. Light, eave shadows and wear are baked in, in the sun of their own place. |
 | `rocks.py` | `rocks.bin` | Lava blocks, boulders and rock shelves in three grades of detail. |
+| `cirrus.py` | `cirrus.png` | Streaks of ice cloud. Runs in plain Python with numpy, scipy and Pillow. |
 | `plants.py` | `plants.png` | Cards showing pictures taken from eight directions, so 45,000 trees cost two triangles each. |
 
 - `world.rs` lays out each coast and places all this; `scenery.rs` loads it. `Place::shore()` is the waterline, which

@@ -1,5 +1,5 @@
 //! The sea surface, sky dome and spray: custom materials fed from the simulation.
-use crate::{Session, noise, place::PLACES};
+use crate::{Session, place::PLACES, sky::Sky};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
@@ -65,6 +65,13 @@ struct WaterMaterial {
     layer: Handle<ShaderBuffer>,
     #[storage(8, read_only)]
     arc: Handle<ShaderBuffer>,
+    #[texture(9, dimension = "2d_array")]
+    #[sampler(10)]
+    map: Handle<Image>,
+    /// Light inside the clouds, for their shadows on the sea.
+    #[texture(11, dimension = "3d")]
+    #[sampler(12)]
+    inner: Handle<Image>,
 }
 
 /// GPU copies of the live water, refreshed every frame, and of the reef, when it changes shape.
@@ -95,13 +102,25 @@ struct DropMaterial {
 struct SkyMaterial {
     #[uniform(0)]
     params: Vec4,
+    /// The far land, painted by `solver/panorama.cpp`.
     #[texture(1)]
     #[sampler(2)]
-    noise: Handle<Image>,
-    /// The far land, painted by `solver/panorama.cpp`.
+    horizon: Handle<Image>,
+    /// What the sky is made of, see `sky.rs`.
     #[texture(3)]
     #[sampler(4)]
-    horizon: Handle<Image>,
+    fair: Handle<Image>,
+    #[texture(5, dimension = "3d")]
+    #[sampler(6)]
+    bodies: Handle<Image>,
+    #[texture(7, dimension = "3d")]
+    inner: Handle<Image>,
+    #[texture(8, dimension = "3d")]
+    billows: Handle<Image>,
+    #[texture(9)]
+    streaks: Handle<Image>,
+    #[uniform(10)]
+    air: Vec4,
 }
 
 #[derive(Clone, Default, ShaderType, Debug)]
@@ -152,7 +171,30 @@ macro_rules! material {
     };
 }
 material!(WaterMaterial, "shaders/water.wesl".into(), "shaders/water.wesl", AlphaMode::Opaque);
-material!(SkyMaterial, ShaderRef::Default, "shaders/skydome.wesl", AlphaMode::Opaque);
+/// Drawn after everything solid, so that no cloud is marched through behind the sea or the land, but before the spray.
+impl Material for SkyMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/skydome.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+    fn depth_bias(&self) -> f32 {
+        -1e6
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(_: &MaterialPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth) = &mut d.depth_stencil {
+            depth.bias = default(); // it is only there for the order
+        }
+        double_sided(d)
+    }
+}
 material!(DropMaterial, "shaders/drops.wesl".into(), "shaders/drops.wesl", AlphaMode::Blend);
 material!(SprayMaterial, "shaders/spray.wesl".into(), "shaders/spray.wesl", AlphaMode::Blend);
 
@@ -172,7 +214,7 @@ struct LipSpray;
 
 /// Keeps imported-only shader modules loaded.
 #[derive(Resource)]
-struct SharedShaders(#[expect(dead_code)] Handle<Shader>);
+struct SharedShaders(#[expect(dead_code)] [Handle<Shader>; 4]);
 
 pub struct WaterPlugin;
 impl Plugin for WaterPlugin {
@@ -226,12 +268,12 @@ fn setup(
     mut spray: ResMut<Assets<SprayMaterial>>,
     mut droplet: ResMut<Assets<DropMaterial>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut images: ResMut<Assets<Image>>,
+    heaven: Res<Sky>,
     assets: Res<AssetServer>,
 ) {
-    commands.insert_resource(SharedShaders(assets.load("shaders/sky.wesl")));
+    commands.insert_resource(SharedShaders(["shaders/sky.wesl", "shaders/clouds.wesl", "shaders/cumulus.wesl", "shaders/air.wesl"].map(|p| assets.load(p))));
     let reef = &s.surf.reef;
-    let noise = images.add(noise::texture());
+    let noise = heaven.noise.clone();
     let live = Live {
         reef: buffers.add(ShaderBuffer::from(lines(reef, s.place))),
         shaped: (reef.shaped, s.place),
@@ -251,7 +293,9 @@ fn setup(
         extra: live.library.1.clone(),
         crest: live.library.2.clone(),
         reef: live.reef.clone(),
-        noise: noise.clone(),
+        noise,
+        map: heaven.map.clone(),
+        inner: heaven.inner.clone(),
     };
     // slot 0 follows the ridden wave's pocket and is dense there
     let fine = meshes.add(grid(reef.n, 1, |z| (0.14 + ((z + 3.0).abs() - 10.0).max(0.0) * 0.045).min(50.0)));
@@ -264,7 +308,7 @@ fn setup(
         commands.spawn((Slot(i), Mesh3d(if i == 0 { fine.clone() } else { coarse.clone() }), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
     }
     let horizons = PLACES.each_ref().map(|p| assets.load(p.horizon));
-    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(1.6 * FAR).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: vec4(0.0, PLACES[s.place].view[0], PLACES[s.place].view[1], 0.0), noise, horizon: horizons[s.place].clone() })), NoFrustumCulling, NotShadowCaster));
+    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(1.6 * FAR).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: vec4(0.0, PLACES[s.place].view[0], PLACES[s.place].view[1], 0.0), horizon: horizons[s.place].clone(), fair: heaven.fair.clone(), bodies: heaven.bodies_at(s.place).clone(), inner: heaven.inner.clone(), billows: heaven.billows.clone(), streaks: heaven.streaks.clone(), air: air(s.place) })), NoFrustumCulling, NotShadowCaster));
     commands.insert_resource(Horizons(horizons.to_vec()));
 
     let m = SprayMaterial { params: default(), tracks: live.library.3.clone(), reef: base.reef.clone() };
@@ -335,12 +379,20 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
     }
 }
 
-fn update_sky(s: Res<Session>, far: Res<Horizons>, cam: Single<&Transform, (With<Camera3d>, Without<SkyDome>)>, mut dome: Single<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>, mut mats: ResMut<Assets<SkyMaterial>>) {
+/// Haziness and strength of the sunlight at a place.
+fn air(place: usize) -> Vec4 {
+    let l = &PLACES[place].light;
+    vec4(l.haziness, l.strength, 0.0, 0.0)
+}
+
+fn update_sky(s: Res<Session>, far: Res<Horizons>, heaven: Res<Sky>, cam: Single<&Transform, (With<Camera3d>, Without<SkyDome>)>, mut dome: Single<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>, mut mats: ResMut<Assets<SkyMaterial>>) {
     dome.0.translation = cam.translation;
     if let Some(mut m) = mats.get_mut(&dome.1.0) {
         m.params.x = s.surf.t as f32;
         if m.horizon != far.0[s.place] {
             m.horizon = far.0[s.place].clone();
+            m.bodies = heaven.bodies_at(s.place).clone();
+            m.air = air(s.place);
             [m.params.y, m.params.z] = PLACES[s.place].view;
         }
     }
