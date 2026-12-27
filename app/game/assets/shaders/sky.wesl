@@ -1,4 +1,6 @@
-// Procedural trade-wind sky, shared by the sky dome and by reflections in the water.
+// The light of the place, and the sky as painted by skymap.wesl for all that mirrors it.
+import super::clouds::{unfold, STEP, KEPT, WIND, HEIGHT};
+import super::cumulus::{sun_on_sea, Weather};
 import bevy_pbr::render::mesh_view_bindings::{lights, fog};
 
 const SUN_COLOR: vec3<f32> = vec3<f32>(1.0, 0.94, 0.84);
@@ -7,22 +9,24 @@ fn sun_dir() -> vec3<f32> { return lights.directional_lights[0].direction_to_lig
 fn haze() -> vec3<f32> { return fog.base_color.rgb; }
 fn zenith() -> vec3<f32> { return fog.directional_light_color.rgb; }
 fn overcast() -> f32 { return fog.directional_light_color.a; }
+fn cloud_time() -> f32 { return fog.directional_light_exponent; }
 
-fn sky(dir: vec3<f32>, time: f32, lod: f32, noise: texture_2d<f32>, samp: sampler) -> vec3<f32> {
-    let y = max(dir.y, 0.0);
-    var col = mix(haze(), zenith(), pow(y, 0.5));
-    let p = dir.xz / (y + 0.12) * 0.16 + time * 0.0008;
-    let c = textureSampleLevel(noise, samp, p, lod).r * 0.60
-          + textureSampleLevel(noise, samp, p * 2.7, lod + 1.0).r * 0.27
-          + textureSampleLevel(noise, samp, p * 7.0, lod + 2.0).r * 0.13;
-    let grey = overcast();
-    // blurred clouds, as rough water mirrors them, have no edges
-    let soft = min(0.035 * lod, 0.16);
-    let m = smoothstep(0.52 - 0.22 * grey - soft, 0.68 - 0.12 * grey + soft, c) * smoothstep(0.01, 0.12, y);
-    var cloud = mix(vec3<f32>(1.0, 0.98, 0.95), vec3<f32>(0.52, 0.59, 0.68), smoothstep(0.60, 0.82, c));
-    cloud = mix(cloud, cloud * vec3<f32>(0.70, 0.74, 0.79), grey);
-    col = mix(col, cloud, m * (0.85 + 0.08 * grey));
-    let s = max(dot(dir, sun_dir()), 0.0);
-    col += SUN_COLOR * (pow(s, 12.0) * 0.10 + pow(s, 2500.0) * 25.0 * (1.0 - m));
-    return col;
+// The sky in one direction, blurred by `lod`; w is how much of the sun gets past the clouds. The two
+// pictures on show melt into each other, each moved on by the wind to where its clouds are by now.
+fn sky(dir: vec3<f32>, lod: f32, pictures: texture_2d_array<f32>, samp: sampler) -> vec4<f32> {
+    let t = cloud_time() / STEP;
+    let f = fract(t);
+    let k = i32(floor(t));
+    let blown = vec3<f32>(WIND.x, 0.0, WIND.y) * STEP * max(dir.y, 0.0) / HEIGHT;
+    let a = textureSampleLevel(pictures, samp, unfold(normalize(dir - blown * f)), k % KEPT, lod);
+    let b = textureSampleLevel(pictures, samp, unfold(normalize(dir + blown * (1.0 - f))), (k + 1) % KEPT, lod);
+    return mix(a, b, f);
+}
+// What distant things fade into, looking along `dir`.
+fn distance_colour(dir: vec3<f32>, pictures: texture_2d_array<f32>, samp: sampler) -> vec3<f32> {
+    return sky(normalize(vec3<f32>(dir.x, 0.004, dir.z)), 3.0, pictures, samp).rgb;
+}
+// Share of the sunlight that the clouds let through to a place on the sea.
+fn sunlit(world: vec3<f32>, inner: texture_3d<f32>, tiled: sampler) -> f32 {
+    return sun_on_sea(world.xz * 0.001, Weather(sun_dir(), overcast(), 0.0, cloud_time()), inner, tiled);
 }

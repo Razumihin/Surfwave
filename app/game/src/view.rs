@@ -1,5 +1,5 @@
 //! Cameras and heads-up display.
-use crate::{Mode, Session, control, place::{PLACES, Style}};
+use crate::{Mode, Session, control, lens::Lens, place::{PLACES, Style}};
 use bevy::{
     camera::Hdr,
     core_pipeline::tonemapping::Tonemapping,
@@ -70,6 +70,7 @@ fn setup(mut commands: Commands) {
         Tonemapping::AcesFitted,
         ColorGrading { global: ColorGradingGlobal { exposure: 0.75, ..default() }, ..default() },
         Bloom { intensity: 0.06, ..Bloom::NATURAL },
+        Lens::new(),
         Projection::Perspective(PerspectiveProjection { near: 0.1, far: 60000.0, ..default() }),
         DistanceFog { color: haze, falloff: FogFalloff::Exponential { density: 0.00022 }, ..default() },
     ));

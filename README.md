@@ -81,12 +81,12 @@ into one. The swells are a snapshot; `python3 data/fetch_buoys.py` fetches the l
 | Where | What |
 |---|---|
 | `app/sim` | Spectrum, reef, wave library, board and rider physics, skeleton and animation blending, session. No engine dependency. |
-| `app/game` | Bevy 0.20: water, sky and spray shaders (WESL), surfer, surfboard, wake, coast, cameras, menu, controls. |
+| `app/game` | Bevy 0.20: water, sky, spray and lens shaders (WESL), surfer, surfboard, wake, coast, cameras, menu, controls. |
 | `app/data` | Wave libraries (`lib*`) and buoy spectra (`buoys.json`). |
 | `data/` | Fetches the buoy spectra. |
 | `solver/` | C++ solvers for the breaking waves, the script that bakes their output, and the painter of the far mountains. |
 | `people/` | Blender: the two surfers, their clothes, rig and animations. [README](people/README.md) |
-| `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game. |
+| `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game; the high clouds. |
 | `godot/` | The original prototype, kept as the reference for the port. |
 
 [How it works](docs/how-it-works.md) explains the water, the surfer, the reefs and the land, how to rebuild each part,
@@ -100,7 +100,7 @@ and the known limits. Rebuilding needs macOS with Blender 4.5 as written; playin
     cargo run -- --falls <dir>                  # come off the board in three ways, picture by picture
     cargo run -- --live <dir>                   # play normally for a minute, with pictures
     cargo run -- --tour <dir>                   # stop along the flight over the scenery for pictures
-    cargo run -- --bench                        # frame times without vsync; --flight times the flight instead
+    cargo run -- --bench                        # frame and graphics card times without vsync; --flight times the flight instead
 
 Add `--surfer man|woman` to any of them.
 

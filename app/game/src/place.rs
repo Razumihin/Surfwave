@@ -26,11 +26,15 @@ pub struct Light {
     pub zenith: [f32; 3],
     /// 0 fair-weather clouds, 1 nearly closed.
     pub overcast: f32,
+    /// Dust and salt in the air: 1 is a clear day.
+    pub haziness: f32,
+    /// How bright the sun makes the sky.
+    pub strength: f32,
     pub colour: f32,
 }
-const NORTH: Light = Light { sun: vec3(-0.66, 0.40, 0.63), haze: [0.50, 0.58, 0.66], zenith: [0.13, 0.24, 0.40], overcast: 0.6, colour: 0.88 };
+const NORTH: Light = Light { sun: vec3(-0.66, 0.40, 0.63), haze: [0.50, 0.58, 0.66], zenith: [0.13, 0.24, 0.40], overcast: 0.6, haziness: 1.6, strength: 5.0, colour: 0.88 };
 const WIDE: [f32; 2] = [-1.8325957, 2.0594885];
-const TROPICS: Light = Light { sun: vec3(0.52, 0.64, -0.565), haze: [0.42, 0.60, 0.76], zenith: [0.045, 0.16, 0.46], overcast: 0.0, colour: 1.0 };
+const TROPICS: Light = Light { sun: vec3(0.52, 0.64, -0.565), haze: [0.42, 0.60, 0.76], zenith: [0.045, 0.16, 0.46], overcast: 0.0, haziness: 2.2, strength: 5.5, colour: 1.0 };
 
 pub struct Place {
     pub name: &'static str,
