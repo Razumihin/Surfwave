@@ -87,3 +87,90 @@ fn whitewater_carries_the_board() {
     assert!(s.end == Some(End::Whitewater));
     assert!(s.end.is_some() && s.pos.is_finite());
 }
+
+/// Between a broken wave and the next one lies calm water: no steps in it, and no jumps of the line
+/// where the two waves are joined. Either shows as ripples racing along the reef.
+#[test]
+fn water_behind_the_breaker_is_calm() {
+    use surfwave_sim::reef::{BOULDERS, CORAL, LAVA};
+    for kind in [&CORAL, &BOULDERS, &LAVA] {
+        let r = Reef::load_kind(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), kind);
+        let steady = &r.steady;
+        for (l, layer) in r.layers.iter().enumerate() {
+            let land = layer.land as usize;
+            for row in land + 1..r.rows {
+                let k = l * r.rows + row;
+                let line = &r.a[k * r.n..(k + 1) * r.n];
+                for p in line.windows(2).filter(|p| (13.0..19.0).contains(&p[0][0])) {
+                    let slope = (p[1][1] - p[0][1]).abs() / (p[1][0] - p[0][0]).max(0.02);
+                    assert!(slope < 0.12, "{} layer {l} row {row}: slope {slope:.2} at x {:.2}", kind.name, p[0][0]);
+                }
+                // the beach side, well ahead of the foam
+                let foam = (0..r.n).filter(|i| r.b[k * r.n + i][1] > 0.1).map(|i| line[i][0]).fold(0.0, f32::max);
+                for p in line.windows(2).filter(|p| p[0][0] > foam + 0.7) {
+                    let slope = (p[1][1] - p[0][1]).abs() / (p[1][0] - p[0][0]).max(0.02);
+                    assert!(slope < 0.12, "{} layer {l} row {row}: slope {slope:.2} ahead of the foam at x {:.2}", kind.name, p[0][0]);
+                }
+                let step = (steady[k] - steady[k - 1]) as f64 * D;
+                assert!((-0.1..0.6).contains(&step), "{} layer {l} row {row}: the seam jumps {step:.2} m", kind.name);
+            }
+        }
+    }
+}
+
+/// From row to row, open water moves smoothly. The splashing solver's surface is grainy; where no foam
+/// hides that, it flashes from the moment the lip lands, ahead of the wave and behind.
+#[test]
+fn open_water_does_not_flicker() {
+    use surfwave_sim::reef::{BOULDERS, CORAL, LAVA};
+    for kind in [&CORAL, &BOULDERS, &LAVA] {
+        let r = Reef::load_kind(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), kind);
+        for (l, layer) in r.layers.iter().enumerate() {
+            let line = |row: usize| &r.a[(l * r.rows + row) * r.n..][..r.n];
+            let height = |row: usize, x: f32| {
+                let w = line(row).windows(2).find(|w| w[0][0] <= x && w[1][0] >= x).unwrap();
+                w[0][1] + (w[1][1] - w[0][1]) * (x - w[0][0]) / (w[1][0] - w[0][0]).max(1e-6)
+            };
+            for row in layer.land as usize + 1..layer.land as usize + 100 {
+                let foam = (0..r.n).filter(|i| r.b[(l * r.rows + row) * r.n + i][1] > 0.1).map(|i| line(row)[i][0]).fold(0.0, f32::max);
+                let behind = (0..20).map(|k| 14.0 + 0.25 * k as f32);
+                for x in behind.chain((0..12).map(|k| foam + 1.2 + 0.25 * k as f32)) {
+                    let jerk = (height(row - 1, x) - 2.0 * height(row, x) + height(row + 1, x)).abs() as f64 * D;
+                    assert!(jerk < 0.01, "{} layer {l} row {row}: jerks {:.1} cm at x {x:.2}", kind.name, jerk * 100.0);
+                }
+            }
+        }
+    }
+}
+
+/// The spray is over the white water. Particles of the splash that lie on the surface, all over the
+/// solver's box, must not count as spray (whitewater.cpp), or they are drawn as droplets on calm water.
+#[test]
+fn spray_is_over_the_white_water() {
+    for kind in [&CORAL, &BOULDERS, &LAVA] {
+        let r = Reef::load_kind(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), kind);
+        let (rows, k) = (r.segment_rows + 1, r.track_count);
+        let (mut shown, mut off) = (0, 0);
+        for (l, layer) in r.layers.iter().enumerate() {
+            for seg in 0..r.segments {
+                for row in 0..rows {
+                    let at = (l * r.rows + (layer.tracks_from as usize + seg * r.segment_rows + row).min(r.rows - 1)) * r.n;
+                    let foam = || (0..r.n).filter(|i| r.b[at + i][1] > 0.3).map(|i| r.a[at + i][0]);
+                    let (lo, hi) = (foam().fold(f32::MAX, f32::min), foam().fold(f32::MIN, f32::max));
+                    if lo > hi {
+                        continue;
+                    }
+                    for v in &r.tracks[((l * r.segments + seg) * rows + row) * k..][..k] {
+                        let (x, seen) = (13.0 + (v & 0xffff) as f32 / 65535.0 * 22.0, (v >> 26) as f32 / 63.0);
+                        // spray.wesl shows droplets from a visibility of 0.01
+                        if seen > 0.01 {
+                            (shown, off) = (shown + 1, off + (x < lo - 0.5 || x > hi + 0.5) as u32); // 3 m
+                        }
+                    }
+                }
+            }
+        }
+        println!("{}: {shown} droplets shown, {off} of them off the white water", kind.name);
+        assert!(shown > 20000 && (off as f64) < 0.01 * shown as f64);
+    }
+}

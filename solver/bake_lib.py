@@ -34,6 +34,34 @@ def smooth(v, r):
 def slide(v, r, f):
     n = len(v); return [f(v[max(0, i-r):i+r+1]) for i in range(n)]
 
+def still_water(raw, step):
+    """The surface and its speed from the splashing solver, and the foam made. Being made of particles,
+    that surface is grainy by some cm all over; the foam hides it, but on open water it flashes, from
+    the moment the lip lands, ahead of the wave and behind. There it is smoothed, over place and time."""
+    shaped, made, wild = [], [], []
+    for top, tu, tv, tf in raw:
+        # the outline of the splash is a mass of foam: close the gaps between its sheets
+        shut = slide(slide(top, 7, max), 7, min)
+        rough = [min(1, abs(a-b)*8) for a, b in zip(shut, top)]
+        shaped.append((smooth(shut, 2), smooth(tu, 3), smooth(tv, 3)))
+        src = smooth([min(1, 3.2*a + r) for a, r in zip(tf, rough)], 2)
+        made.append(smooth(slide(src, 7, max), 3))   # foam spills down the front of the bore
+        wild.append(smooth(slide(src, 25, max), 12))
+    out = []
+    for p in range(len(raw)):
+        near = [(k, round(k*step)) for k in range(-4, 5) if 0 <= p+k < len(raw)]
+        edge = [ss(.08, .35, max(v)) for v in zip(*(wild[p+k] for k, _ in near))]
+        row = []
+        for q in range(3):
+            n = len(shaped[p][q])
+            # follow the wave from row to row, so that it is not blurred
+            v = [sum(shaped[p+k][q][min(n-1, max(0, i+s))] for k, s in near)/len(near) for i in range(n)]
+            v = smooth(smooth(v, 14), 14); twice = smooth(smooth(v, 14), 14)
+            v = [2*a - b for a, b in zip(v, twice)]   # keeps the curve of the crest
+            row.append([a + (b-a)*e for a, b, e in zip(v, shaped[p][q], edge)])
+        out.append(row)
+    return out, made
+
 class White:
     """Output of whitewater.cpp."""
     X0, EX = 13.0, 0.02
@@ -96,25 +124,41 @@ def bake(path, white, start):
     ox = [x0[i] for i in range(it+1)] + [x0[i] for i in range(touch, n)]; ol = [l0[i] for i in range(it+1)] + [l0[i] for i in range(touch, n)]
     oy = [y0[i] for i in range(it+1)] + [y0[i] for i in range(touch, n)]
     for i in range(1, len(ox)): ox[i] = max(ox[i], ox[i-1] + 1e-5)
+    old = [[on(ox, [v[i] for i in range(it+1)] + [v[i] for i in range(touch, n)], x) for x in gx] for v in (y0, u0, v0, l0)]
     label = [on(ox, ol, x) for x in gx]; foam = [0.0]*W.n; air = 0.0
+    shelf = min(y for x, y in zip(gx, old[0]) if W.X0 + 1 <= x <= W.X0 + 4)   # height of the sea behind the wave
     neck = xf; front0 = None; orig = None; tracks = [W.tracks(q) for q in range(SEGS*(SEG+1))]; fronts = []
-    held = 0.0; since = 0                       # mesh points last spent on the tube, rows since then
+    shapes = []
+    calm, made = still_water([W.row(p)[3:] for p in range(POST)], dt/W.EX)
     for p in range(POST):
-        area, loop, lv, top, tu, tv, tf = W.row(p)
-        # the outline of the splash is a mass of foam: close the gaps between its sheets
-        shut = slide(slide(top, 7, max), 7, min)
-        rough = [min(1, abs(a-b)*8) for a, b in zip(shut, top)]
-        top = smooth(shut, 2); tu = smooth(tu, 3); tv = smooth(tv, 3)
+        area, loop, lv = W.row(p)[:3]; top, tu, tv = calm[p]; src = made[p]
+        # The splashing solver works in a closed box. Its seaward wall throws back waves that no sea has:
+        # they follow the breaker at the speed of long waves, 1. Smooth the water they have reached,
+        # and ease into it from the water beyond the box, which stays as it was when the lip landed.
+        # The same on the beach side, from just ahead of the foam to the end of the box.
+        ahead_of = min(max(front if p else neck, gx[-1] - 4) + .4, gx[-1] - 2.4)
+        join = [ss(W.X0 + 1, W.X0 + 4, x) * (1 - ss(ahead_of, gx[-1] - 1, x)) for x in gx]
+        echo = [1 - ss(W.X0 + 2.5 + p*dt, W.X0 + 4.5 + p*dt, x) for x in gx]
+        top, tu, tv = ([a + (b-a)*e for a, b, e in zip(v, smooth(smooth(v, 60), 60), echo)] for v in (top, tu, tv))
+        # The wall lets no water follow the wave in, so what it throws back is a trough, too long to
+        # smooth away, that then rocks up and down. The sea would stay as high as it is beyond the box,
+        # and only rise from there to the crest.
+        low = top[:]
+        for k in range(min(W.n - 1, int((4.5 + p*dt)/W.EX)) - 1, -1, -1): low[k] = min(low[k], low[k+1])   # as far as the echo has got
+        low = smooth(smooth(low, 15), 15)
+        top = [v + (shelf + .5*(q - shelf + math.hypot(q - shelf, .006)) - v)*e for v, q, e in zip(top, low, echo)]
+        top, tu, tv = ([o + (v - o)*j for v, o, j in zip(v, was, join)] for v, was in zip((top, tu, tv), old))
         # foam and surface markings travel with the water; broken water makes new foam
         back = [min(max(x - u*dt, gx[0]), gx[-1]) for x, u in zip(gx, tu)]
         if p: label = [grid(label, x) for x in back]
-        src = smooth([min(1, 3.2*a + r) for a, r in zip(tf, rough)], 2)
-        src = smooth(slide(src, 7, max), 3)   # foam spills down the front of the bore
         foam = [max(c*math.exp(-dt/3.2), q) for c, q in zip([grid(foam, x) for x in back] if p else foam, src)]
         # the leading edge moves on steadily; ignore the far wall and stray drops
         ahead = lambda x: any(src[k] > .3 and top[k] > .05 for k in range(max(0, int((x-W.X0)/W.EX)), min(W.n, int((x+(.8 if p < 25 else .25)-W.X0)/W.EX))))
         front = neck if p == 0 else front
         while front < min(33.5, neck + 6) and ahead(front + .02): front += .02
+        # markings well behind the bore: without kinks, which the wide mesh there would turn into zigzags
+        soft = [1 - ss(front - 5.5, front - 3.5, x) for x in gx]
+        mark = [o + (a + (b-a)*q - o)*j for a, b, q, o, j in zip(label, smooth(smooth(label, 30), 30), soft, old[3], join)]
         # outline: back of the wave, round the inside of the tube, then on ahead
         tube = area > 0
         if tube: neck = max(neck - .02, min(neck + .12, loop[0]))
@@ -122,7 +166,7 @@ def bake(path, white, start):
         left = [k for k in range(W.n) if gx[k] < neck]; right = [k for k in range(W.n) if gx[k] >= neck]
         tail = [i for i in range(n) if x0[i] < gx[0] + 1.0]; head = [i for i in range(it, n) if x0[i] > gx[-1] - 1.0]
         line = [(x0[i], y0[i], u0[i], v0[i], l0[i], 0.0) for i in tail]
-        line += [(gx[k], top[k], tu[k], tv[k], label[k], foam[k]) for k in left if gx[k] > gx[0] + 1.0]
+        line += [(gx[k], top[k], tu[k], tv[k], mark[k], foam[k]*join[k]) for k in left if gx[k] > gx[0] + 1.0]
         a = len(line)
         if tube:
             for k in range(W.lp):
@@ -130,20 +174,31 @@ def bake(path, white, start):
                 wear = foam[min(W.n-1, max(0, int((neck-W.X0)/W.EX)))]*math.exp(-min(k, W.lp-1-k)/9)
                 line.append((loop[2*k], loop[2*k+1], lv[2*k], lv[2*k+1], lb, wear))
         z = len(line)
-        line += [(gx[k], top[k], tu[k], tv[k], label[k], foam[k]) for k in right if gx[k] < gx[-1] - 1.0]
+        line += [(gx[k], top[k], tu[k], tv[k], mark[k], foam[k]*join[k]) for k in right if gx[k] < gx[-1] - 1.0]
         line += [(x0[i], y0[i], u0[i], v0[i], l0[i], 0.0) for i in head]
-        # spread the mesh points: fine over the breaking part
-        # When the tube closes, its points are let go little by little and wait around the neck
-        # meanwhile. Released at once they would shift every other point many metres in one row,
-        # and stretch the mesh into a straight ledge there.
-        since = 0 if tube else since + 1
-        spare = held * (1 - ss(0, 60, since)); w = [0.0]
-        bell = lambda x: math.exp(-((x-neck)/.35)**2) * spare / (.35*math.sqrt(math.pi))
+        shapes.append((line, a, z, tube, neck, front)); fronts.append(front)
+        if p == POST-1: c = (fronts[-1] - fronts[60]) / ((POST-1-60)*dt)
+    # Spread the mesh points: fine over the breaking part. Every point has to move steadily from row to
+    # row. A leap stretches the mesh between two rows into slivers, which flash as the wave peels. So
+    # points are shared out by place, not by length of the outline, which jumps about with the splash,
+    # and what steers them is smoothed over time.
+    steady = lambda v: smooth(smooth(v, 10), 10)
+    necks, reach = steady([q[4] for q in shapes]), steady([q[5] for q in shapes])
+    length = lambda q: sum(math.hypot(q[0][i][0]-q[0][i-1][0], q[0][i][1]-q[0][i-1][1]) for i in range(q[1]+1, q[2]))
+    held = steady([15*length(q) if q[3] else 0.0 for q in shapes])
+    last = max((k for k, q in enumerate(shapes) if q[3]), default=0)
+    for p, (line, a, z, tube, _, _) in enumerate(shapes):
+        neck, front = necks[p], reach[p]; w = [0.0]
+        inside = 15*length(shapes[p]) if tube else 0
+        # points the tube has no use for, or not yet, wait around the neck
+        wide = .06 + .3*ss(last, last+40, p); bell = lambda x: math.exp(-((x-neck)/wide)**2) / (wide*math.sqrt(math.pi))
         for i in range(1, len(line)):
-            m = line[i][0]; d = math.hypot(line[i][0]-line[i-1][0], line[i][1]-line[i-1][1])
-            fine = ss(neck-1.6, neck-.7, m) * (1 - ss(front+.2, front+.9, m))
-            w.append(w[-1] + d*(1 + 14*fine) + 1e-7 + (0 if tube else bell(m)*max(0, line[i][0]-line[i-1][0])))
-        if tube: held = w[z-1] - w[a-1]
+            m = line[i][0]
+            if tube and a < i < z:
+                d = math.hypot(line[i][0]-line[i-1][0], line[i][1]-line[i-1][1]); w.append(w[-1] + 15*d*held[p]/max(inside, 1e-6) + 1e-7)
+                continue
+            d = abs(m - line[i-1][0]); fine = ss(neck-1.6, neck-.7, m) * (1 - ss(front+.2, front+.9, m))
+            w.append(w[-1] + d*(1 + 14*fine + (0 if tube else held[p]*bell(m))) + 1e-7)
         w = [q/w[-1] for q in w]
         if orig is None:
             # at landing, keep every point where it was
@@ -166,14 +221,17 @@ def bake(path, white, start):
             X = [x0[i] + u0[i]*s + (X[i]-x0[i]-u0[i]*s)*e for i in range(n)]; Y = [y0[i] + v0[i]*s + (Y[i]-y0[i]-v0[i]*s)*e for i in range(n)]
             Fo = [f0[i] + (Fo[i]-f0[i])*e for i in range(n)]
         rows.append((X, Y, U, V, Lb, Fo))
-        fronts.append(front)
-        if p == POST-1: c = (fronts[-1] - fronts[60]) / ((POST-1-60)*dt)
     rows = rows[vert-VERT:]                     # align "vertical" on row VERT
     rows = rows[:ROWS]; assert len(rows) == ROWS, len(rows)
     A = array.array('f'); B = array.array('f'); C = array.array('f')
+    # The first solver's box ends in a wall on the reef flat too. The water heaped up against it stays
+    # where it is once the lip lands, a hump and a hollow ahead of the bore: level it, from past where
+    # the foam gets to.
+    level = lambda x: 1 - ss(gx[-1] - 1.4, gx[-1] + .4, x)
     for r in rows:
         C.append(r[0][max(range(n), key=lambda i: r[1][i])])
-        for i in range(n): A.extend((r[0][i], r[1][i], r[2][i], r[3][i])); B.extend((r[4][i], r[5][i]))
+        for i in range(n):
+            f = level(r[0][i]); A.extend((r[0][i], r[1][i]*f, r[2][i]*f, r[3][i]*f)); B.extend((r[4][i], r[5][i]))
     info = dict(land=land-vert+VERT, solved=solved-vert+VERT, c=c, c0=c0, crest_y=F[vert][2][crest(F[vert])],
                 crest_x=F[vert][1][crest(F[vert])], tip_x=xf, dt=dt, lip_y_when_cut=ytip0, front_path=[round(q, 2) for q in fronts[::20]], tracks_from=land-vert+VERT+1)
     # droplet tracks: x 16 bits over 13..35, y 10 bits over -0.5..1.7, visibility 6 bits

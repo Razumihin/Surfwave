@@ -1,6 +1,6 @@
 //! Surfwave: a Pacific reef break driven by measured swell.
 //!
-//! Test flags: --shots <dir> saves staged scenes and quits; --live <dir> plays normally for a
+//! Test flags: --shots <dir> saves staged scenes and quits (--scenes tube,drone only those); --live <dir> plays normally for a
 //! minute, saving a picture every few seconds; --horizon <dir> looks all round from low and high
 //! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame times
 //! without vsync and quits, of riding or with --flight of the flight over the scenery; --swell <n> picks the starting swell and with it the place, --place <n>
@@ -56,6 +56,8 @@ pub struct Session {
 #[derive(Resource, Default)]
 struct TestRun {
     shots: Option<PathBuf>,
+    /// The staged scenes wanted, by name; all of them if empty.
+    scenes: Vec<String>,
     /// Watch the game exactly as launched, saving a picture every few seconds.
     live: Option<PathBuf>,
     /// Look all round for the edge of the world.
@@ -77,13 +79,13 @@ struct TestRun {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-    let test = TestRun { shots: after("--shots").map(PathBuf::from), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
+    let test = TestRun { shots: after("--shots").map(PathBuf::from), scenes: after("--scenes").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
     let swell = after("--swell").and_then(|s| s.parse().ok()).unwrap_or(3);
     let place = after("--place").and_then(|s| s.parse::<usize>().ok()).filter(|p| *p < place::PLACES.len());
     let watch = test.bench || test.shots.is_some() || test.falls.is_some() || test.live.is_some() || test.horizon.is_some() || test.tour.is_some() || test.menu.is_some();
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data");
     let menu = test.menu.is_some();
-    let present_mode = if test.bench { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
+    let present_mode = if test.bench || test.shots.is_some() { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
     let mut surf = Surf::new(&data, swell, 11);
     if let Some(p) = place
         && !place::PLACES[p].swells(&surf).contains(&swell)
@@ -129,14 +131,14 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
     t.frame += 1;
     if let Some(dir) = t.shots.clone() {
         const EVERY: u32 = 80;
-        const SCENES: [(&str, usize); 14] =
-            [("sit", 0), ("sitclose", 5), ("paddle", 0), ("paddleclose", 5), ("glide", 5), ("popup1", 5), ("popup2", 5), ("front", 0), ("chase", 1), ("tube", 2), ("drone", 3), ("close", 5), ("carve", 5), ("dive", 5)];
+        const SCENES: [(&str, usize); 15] =
+            [("sit", 0), ("sitclose", 5), ("paddle", 0), ("paddleclose", 5), ("glide", 5), ("popup1", 5), ("popup2", 5), ("front", 0), ("chase", 1), ("tube", 2), ("drone", 3), ("close", 5), ("carve", 5), ("dive", 5), ("boat", 4)];
         let warm = 60; // let pipelines compile
         if t.frame < warm {
             return;
         }
         let (n, phase) = (((t.frame - warm) / EVERY) as usize, (t.frame - warm) % EVERY);
-        let Some(&(name, cam)) = SCENES.get(n) else {
+        let Some(&(name, cam)) = SCENES.iter().filter(|(name, _)| t.scenes.is_empty() || t.scenes.iter().any(|s| s == name)).nth(n) else {
             if phase == EVERY - 1 {
                 exit.write(AppExit::Success);
             }

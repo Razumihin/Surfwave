@@ -36,7 +36,9 @@ A full 3D particle simulation was measured first (`cargo run -p gpubench`): on a
 
 - `layer.rs`: free-surface waves on a 9 m x 9 m grid at 7 cm, solved by FFT so every ripple length has
   its true speed. Tested against wave theory, Kelvin's wake angle and towing-tank drag of planing hulls.
-- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. The
+- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. Its rows line
+  up square to the reef, not along the points of the wave library, or wakes and forces come out sheared. In calm
+  water, where those points are a metre apart, it is drawn on a mesh of its own (`own_grid` in `water.rs`). The
   board's weight presses on it; its slope pushes back as drag and side force, and bumps jolt the board.
   Droplets are thrown by the rail, fly, and leave foam where they land.
 
@@ -61,14 +63,15 @@ To reshape the reef change `edge_slope()` in `app/sim/src/reef.rs`; the shader f
 Rebuild the wave libraries (`bake.sh` lists the three slopes; a few minutes each, on ten cores). By hand:
 
     cd solver && mkdir -p lib
-    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"
+    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"   # Linux: g++, and -pthread -l:liblapack.so.3 for the framework
     clang++ breaker.cpp $F -o breaker && clang++ whitewater.cpp $F -o whitewater
     for h in 0.34 0.40 0.46 0.53 0.61 0.70; do ./breaker $h 0.35 0.125 lib/h$h.bin; done
-    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 > lib/w$h.log; done < starts.txt
+    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 $([ $h = 0.70 ] && echo 2) > lib/w$h.log; done < starts.txt
     python3 bake_lib.py ../app/data $(while read h k; do echo "$h=lib/h$h.bin,lib/w$h.bin,$k"; done < starts.txt)
 
 `starts.txt` holds the frame at which each wave is handed over, a few frames before its lip lands. The last
-argument of `whitewater` prints the lip position from both solvers over that overlap.
+argument of `whitewater` prints the lip position from both solvers over that overlap; one more is a seed.
+The splash is chaotic, so another seed, compiler or machine gives another one; `bake.sh` notes the wave that needs seed 2.
 
 ## How the whitewater works
 
@@ -76,8 +79,27 @@ argument of `whitewater` prints the lip position from both solvers over that ove
   and continues with a 2D free-surface Navier-Stokes solver (APIC particles, 9 cm cells on the 6 m reef):
   impact, splash-up, tube collapse, bore. The two solvers agree on the lip to a few centimetres.
 - `bake_lib.py` turns that into the outline of the water, its speed, trapped air and droplet tracks.
+- The solver's box has a seaward wall that echoes. `bake_lib.py` smooths those echoes out of the calm water behind
+  the breaker, and eases both ends of the box into the water beyond; a step there shows as ripples racing along the reef.
+  For the same reason only water under foam is ragged (`Reef::torn`), and neighbouring waves are joined along a steadied
+  crest line (`Reef::steady`), not at the highest splash of the moment.
+- The solver's surface is made of particles and grainy by a few cm. Where no foam hides that, `still_water` smooths it,
+  and the mesh points move steadily from row to row: either fault flashes around the falling lip.
 - The game replays it along the reef with a ragged edge. Droplets finer than the simulation are added on
   top, driven by how fast the simulated splash is moving. The simulated speed shoves the board.
+
+## How the surface is drawn
+
+The mesh carries the shape of the waves; everything finer is worked out per pixel in `water.wesl`, where it cannot
+crawl or flash as the mesh moves. Detail that a mesh drops because it is too wide belongs there, not in the mesh.
+
+- The slopes of the wind chop (`chop_at`) are per pixel, so waves on a coarse mesh have them too. What is too fine for
+  a pixel is not dropped but counted as roughness: it blurs the mirrored sky, dims it toward the horizon and widens
+  the sun's glitter. Gusts roughen the water in passing patches.
+- Foam is lit by its lumps and by its heaps of bubbles, not by the facets of the mesh, which look like crumpled paper.
+- A broken wave leaves foam behind (`wake`): lace and milky water from where it first broke up to the bore, gone after
+  some 13 s. The next wave lifts it up its face. It is worked out from the waves' timing; nothing is stored.
+- Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
 
 ## How the land works
 

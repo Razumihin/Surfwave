@@ -36,7 +36,7 @@ struct WaveInfo {
 }
 #[derive(Clone, Default, ShaderType, Debug)]
 struct WaterParams {
-    waves: [WaveInfo; 3],
+    waves: [WaveInfo; 4],
     chop: [Vec4; 16],
     p: Vec4,
     q: Vec4,
@@ -162,6 +162,9 @@ struct Horizons(Vec<Handle<Image>>);
 
 #[derive(Component)]
 struct Slot(usize);
+/// The live water's own mesh, for calm water, where the wave's is too wide to show it.
+#[derive(Component)]
+struct OwnMesh;
 #[derive(Component)]
 struct SkyDome;
 #[derive(Component)]
@@ -205,6 +208,14 @@ fn grid(n: usize, stride: usize, spacing: impl Fn(f32) -> f32) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, v).with_inserted_indices(Indices::U32(ix))
 }
 
+/// One corner per cell of the live water: (column, -1 to tell it from `grid`, row).
+fn own_grid() -> Mesh {
+    let n = N as u32;
+    let v: Vec<[f32; 3]> = (0..n * n).map(|q| [(q % n) as f32, -1.0, (q / n) as f32]).collect();
+    let ix = (0..(n - 1) * (n - 1)).map(|k| k / (n - 1) * n + k % (n - 1)).flat_map(|q| [q, q + n, q + 1, q + 1, q + n, q + n + 1]).collect();
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, v).with_inserted_indices(Indices::U32(ix))
+}
+
 #[expect(clippy::too_many_arguments, reason = "one-off setup")]
 fn setup(
     mut commands: Commands,
@@ -224,7 +235,7 @@ fn setup(
     let live = Live {
         reef: buffers.add(ShaderBuffer::from(lines(reef, s.place))),
         shaped: (reef.shaped, s.place),
-        library: (buffers.add(ShaderBuffer::from(reef.a.clone())), buffers.add(ShaderBuffer::from(reef.b.clone())), buffers.add(ShaderBuffer::from(reef.crest.clone())), buffers.add(ShaderBuffer::from(reef.tracks.clone()))),
+        library: (buffers.add(ShaderBuffer::from(reef.a.clone())), buffers.add(ShaderBuffer::from(reef.b.clone())), buffers.add(ShaderBuffer::from(reef.steady.clone())), buffers.add(ShaderBuffer::from(reef.tracks.clone()))),
         kind: reef.kind.lib,
         layer: buffers.add(ShaderBuffer::from(vec![[0.0f32; 2]; N * N])),
         arc: buffers.add(ShaderBuffer::from(vec![-1.0f32; N * SPAN])),
@@ -246,7 +257,11 @@ fn setup(
     let fine = meshes.add(grid(reef.n, 1, |z| (0.14 + ((z + 3.0).abs() - 10.0).max(0.0) * 0.045).min(50.0)));
     let coarse = meshes.add(grid(reef.n, 4, |z| (2.0 + ((z - 50.0).abs() - 330.0).max(0.0) * 0.05).min(60.0)));
     for i in 0..SLOTS {
-        commands.spawn((Slot(i), Mesh3d(if i == 0 { fine.clone() } else { coarse.clone() }), MeshMaterial3d(water.add(base.clone())), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
+        let material = water.add(base.clone());
+        if i == 0 {
+            commands.spawn((OwnMesh, Mesh3d(meshes.add(own_grid())), MeshMaterial3d(material.clone()), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
+        }
+        commands.spawn((Slot(i), Mesh3d(if i == 0 { fine.clone() } else { coarse.clone() }), MeshMaterial3d(material), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
     }
     let horizons = PLACES.each_ref().map(|p| assets.load(p.horizon));
     commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(1.6 * FAR).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: vec4(0.0, PLACES[s.place].view[0], PLACES[s.place].view[1], 0.0), noise, horizon: horizons[s.place].clone() })), NoFrustumCulling, NotShadowCaster));
@@ -286,10 +301,12 @@ fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
     }
 }
 
-fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterMaterial>, &mut Visibility)>, mut mats: ResMut<Assets<WaterMaterial>>) {
+fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterMaterial>, &mut Visibility)>, mut mesh: Single<&mut Visibility, (With<OwnMesh>, Without<Slot>)>, mut mats: ResMut<Assets<WaterMaterial>>) {
     let (surf, reef) = (&s.surf, &s.surf.reef);
     // slot 0, the finely meshed one with live water, is the wave under the surfer
     let mine = surf.surfer.wave;
+    let own = surf.water.wide();
+    **mesh = if own { Visibility::Visible } else { Visibility::Hidden };
     let live: Vec<&Wave> = surf.waves.iter().filter(|w| **w == mine || (-78.0..50.0).contains(&(surf.t - w.t))).collect();
     let focus = live.iter().position(|w| **w == mine);
     let order: Vec<usize> = focus.into_iter().chain((0..live.len()).filter(|&i| Some(i) != focus)).collect();
@@ -305,13 +322,13 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
         let pocket = reef.pocket_z(live[i], surf.t);
         let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 { 0.5 * (z + pocket) } else { z };
         m.params = WaterParams {
-            waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1))],
+            waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1)), at(i.checked_sub(2))],
             chop: surf.sea.chop.map(Vec4::from_array),
             p: vec4(surf.surfer.pos.x as f32, shift as f32, reef.tunit as f32, reef.dt as f32),
             q: vec4(reef.vert as f32, reef.n as f32, reef.rows as f32, D as f32),
             r: vec4(Z0 as f32, DZ as f32, surf.surfer.pos.z as f32, surf.t as f32),
             bed: vec4(reef.toe as f32, 0.65 / reef.slope as f32, if reef.kind.shore.is_empty() { 0.16 } else { 0.06 }, 0.0),
-            sea: vec4(PLACES[s.place].sea[0], PLACES[s.place].sea[1], PLACES[s.place].sea[2], 0.0),
+            sea: vec4(PLACES[s.place].sea[0], PLACES[s.place].sea[1], PLACES[s.place].sea[2], (slot.0 == 0 && own) as u8 as f32),
             // only the ridden wave carries live water
             live: if slot.0 == 0 { vec4(surf.water.row0 as f32 * H, H, N as f32, SPAN as f32) } else { Vec4::ZERO },
         };
@@ -377,7 +394,7 @@ fn update_live(s: Res<Session>, mut live: ResMut<Live>, mut buffers: ResMut<Asse
         }
         if let Some(mut b) = buffers.get_mut(&l.2) {
             b.clear();
-            b.extend(reef.crest.iter().copied());
+            b.extend(reef.steady.iter().copied());
         }
         if let Some(mut b) = buffers.get_mut(&l.3) {
             b.clear();
