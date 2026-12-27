@@ -1,5 +1,5 @@
 // Overturning solitary wave on a reef, up to the moment the lip lands. See core.hpp.
-// Build: clang++ -O3 -ffast-math -fno-finite-math-only -std=c++17 breaker.cpp -framework Accelerate -o breaker
+// Build: see bake.sh
 // Usage: ./breaker H0 reefDepth slope out.bin
 #include "core.hpp"
 

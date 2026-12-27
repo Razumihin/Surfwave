@@ -142,3 +142,35 @@ fn open_water_does_not_flicker() {
         }
     }
 }
+
+/// The spray is over the white water. Particles of the splash that lie on the surface, all over the
+/// solver's box, must not count as spray (whitewater.cpp), or they are drawn as droplets on calm water.
+#[test]
+fn spray_is_over_the_white_water() {
+    for kind in [&CORAL, &BOULDERS, &LAVA] {
+        let r = Reef::load_kind(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), kind);
+        let (rows, k) = (r.segment_rows + 1, r.track_count);
+        let (mut shown, mut off) = (0, 0);
+        for (l, layer) in r.layers.iter().enumerate() {
+            for seg in 0..r.segments {
+                for row in 0..rows {
+                    let at = (l * r.rows + (layer.tracks_from as usize + seg * r.segment_rows + row).min(r.rows - 1)) * r.n;
+                    let foam = || (0..r.n).filter(|i| r.b[at + i][1] > 0.3).map(|i| r.a[at + i][0]);
+                    let (lo, hi) = (foam().fold(f32::MAX, f32::min), foam().fold(f32::MIN, f32::max));
+                    if lo > hi {
+                        continue;
+                    }
+                    for v in &r.tracks[((l * r.segments + seg) * rows + row) * k..][..k] {
+                        let (x, seen) = (13.0 + (v & 0xffff) as f32 / 65535.0 * 22.0, (v >> 26) as f32 / 63.0);
+                        // spray.wesl shows droplets from a visibility of 0.01
+                        if seen > 0.01 {
+                            (shown, off) = (shown + 1, off + (x < lo - 0.5 || x > hi + 0.5) as u32); // 3 m
+                        }
+                    }
+                }
+            }
+        }
+        println!("{}: {shown} droplets shown, {off} of them off the white water", kind.name);
+        assert!(shown > 20000 && (off as f64) < 0.01 * shown as f64);
+    }
+}

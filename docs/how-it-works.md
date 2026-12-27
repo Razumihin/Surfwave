@@ -63,14 +63,15 @@ To reshape the reef change `edge_slope()` in `app/sim/src/reef.rs`; the shader f
 Rebuild the wave libraries (`bake.sh` lists the three slopes; a few minutes each, on ten cores). By hand:
 
     cd solver && mkdir -p lib
-    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"
+    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"   # Linux: g++, and -pthread -l:liblapack.so.3 for the framework
     clang++ breaker.cpp $F -o breaker && clang++ whitewater.cpp $F -o whitewater
     for h in 0.34 0.40 0.46 0.53 0.61 0.70; do ./breaker $h 0.35 0.125 lib/h$h.bin; done
-    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 > lib/w$h.log; done < starts.txt
+    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 $([ $h = 0.70 ] && echo 2) > lib/w$h.log; done < starts.txt
     python3 bake_lib.py ../app/data $(while read h k; do echo "$h=lib/h$h.bin,lib/w$h.bin,$k"; done < starts.txt)
 
 `starts.txt` holds the frame at which each wave is handed over, a few frames before its lip lands. The last
-argument of `whitewater` prints the lip position from both solvers over that overlap.
+argument of `whitewater` prints the lip position from both solvers over that overlap; one more is a seed.
+The splash is chaotic, so another seed, compiler or machine gives another one; `bake.sh` notes the wave that needs seed 2.
 
 ## How the whitewater works
 

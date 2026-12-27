@@ -8,9 +8,25 @@
 //
 // Units: offshore depth = 1, g = 1.
 // Shared by breaker.cpp (overturning) and whitewater.cpp (after the lip lands).
+#include <vector>
+#include <algorithm>
+#ifdef __APPLE__
 #define ACCELERATE_NEW_LAPACK
 #include <Accelerate/Accelerate.h>
 #include <dispatch/dispatch.h>
+// f(k) for every k below n, on all cores
+template <class F> static void each(size_t n, F f) { dispatch_apply(n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) { f(k); }); }
+#else
+#include <atomic>
+#include <thread>
+typedef int __LAPACK_int;
+extern "C" void dgesv_(const int* n, const int* nrhs, double* a, const int* lda, int* piv, double* b, const int* ldb, int* info);
+template <class F> static void each(size_t n, F f) {
+    std::atomic<size_t> next{0}; std::vector<std::thread> t;
+    for (unsigned c = std::max(1u, std::thread::hardware_concurrency()); c--;) t.emplace_back([&] { for (size_t k; (k = next++) < n;) f(k); });
+    for (auto& q : t) q.join();
+}
+#endif
 #include <complex>
 #include <vector>
 #include <cstdio>
@@ -87,7 +103,7 @@ CVec velocity(const CVec& z, const Vec& phi) {
     static CVec K; K.assign((size_t)T * T, 0);
     const cd pref = 1.0 / (cd(0, 2) * L);
     cd* Kp = K.data(); const cd* Zp = Z.data();
-    dispatch_apply(T, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t k) {
+    each(T, [&](size_t k) {
         for (int j = 0; j < T; j++) {
             if (j == (int)k) continue;
             // cot(a+ib) from real functions (faster than complex tan)

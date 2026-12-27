@@ -5,8 +5,9 @@
 // pressure solve against the bed, ghost-fluid free surface). Air is empty space: in a real
 // peeling wave the tube is open at the end, so it can empty.
 //
-// Build: clang++ -O3 -ffast-math -fno-finite-math-only -std=c++17 whitewater.cpp -framework Accelerate -o whitewater
-// Usage: ./whitewater in.bin startFrame reefDepth slope cell rows out.bin [compareFrames]
+// Build: see bake.sh
+// Usage: ./whitewater in.bin startFrame reefDepth slope cell rows out.bin [compareFrames [seed]]
+// The splash is chaotic: another seed, compiler or machine gives another one, as good as the first.
 // Units as core.hpp: offshore depth 1, g 1. Output rows are 0.04 apart, starting at landing.
 #include "core.hpp"
 #include <cstring>
@@ -99,7 +100,7 @@ void extrapolate(std::vector<float>& f, std::vector<char>& ok, int w, int hh) {
 
 int main(int argc, char** argv) {
     int start = atoi(argv[2]); HR = atof(argv[3]); SLOPE = atof(argv[4]); h = atof(argv[5]); int rows = atoi(argv[6]);
-    int compare = argc > 8 ? atoi(argv[8]) : 0;
+    int compare = argc > 8 ? atoi(argv[8]) : 0, seed = argc > 9 ? atoi(argv[9]) : 1;
     // --- the wave as the potential-flow solver left it ---
     FILE* f = fopen(argv[1], "rb"); int hd[2]; fread(hd, 4, 2, f); int R = 1 + 5 * N;
     std::vector<std::vector<float>> fr(hd[1], std::vector<float>(R)); for (auto& r : fr) fread(r.data(), 4, R, f); fclose(f);
@@ -127,13 +128,13 @@ int main(int argc, char** argv) {
         for (size_t k = 0; k < G_Z.size(); k++) w += G_g[k] / (cd(0, 2) * L) / std::tan(M_PI * (p - G_Z[k]) / L);
         double yb = y - bedAt(x); if (yb < .16) { cd q(x, bedAt(x) + .16); w = 0; for (size_t k = 0; k < G_Z.size(); k++) w += G_g[k] / (cd(0, 2) * L) / std::tan(M_PI * (q - G_Z[k]) / L); }
         double m = std::clamp(best / gap - .5, 0.0, 1.0); return near * (1 - m) + std::conj(w) * m; };
-    std::vector<Part> P; srand(1); auto rnd = [] { return rand() / (float)RAND_MAX - .5f; };
+    std::vector<Part> P; srand(seed); auto rnd = [] { return rand() / (float)RAND_MAX - .5f; };
     for (int j = 0; j < ny; j++) for (int i = 0; i < nx; i++) for (int s = 0; s < 4; s++) {
         double x = X0 + (i + .25 + .5 * (s & 1) + .3 * rnd()) * h, y = Y0 + (j + .25 + .5 * (s >> 1) + .3 * rnd()) * h;
         if (y < 1.0 && inside(x, y)) P.push_back({{(float)x, (float)y}, {0, 0}, 0, 0, 0, 0, 0});
     }
     Part* pp = P.data(); size_t pn = P.size(); auto* fl = &flow;
-    dispatch_apply(P.size() / 256 + 1, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t b) {
+    each(P.size() / 256 + 1, [&](size_t b) {
         for (size_t k = b * 256; k < std::min(pn, (b + 1) * 256); k++) { cd w = (*fl)(pp[k].p.x, pp[k].p.y); pp[k].v = {(float)w.real(), (float)w.imag()}; } });
     size_t np = P.size(); printf("%zu particles, grid %dx%d\n", np, nx, ny); fflush(stdout);
 
@@ -195,12 +196,14 @@ int main(int argc, char** argv) {
                     std::vector<float> m(128, 0); for (auto& p : P) if (std::hypot(p.p.x - cx, p.p.y - cy) < 1) { double A = std::atan2(p.p.y - cy, p.p.x - cx) * 180 / M_PI; int a = ((int)A + 720) % 360; float d = std::hypot(p.p.x - cx, p.p.y - cy) - rs[a]; if (d < 3*h) { int k = ((a - a0 + 360) % 360) * 127 / 360; m[k]++; loop[256+2*k] += p.v.x; loop[257+2*k] += p.v.y; } }
                     for (int k = 0; k < 128; k++) if (m[k] > 0) { loop[256+2*k] /= m[k]; loop[257+2*k] /= m[k]; } }
                 fwrite(&harea, 4, 1, o); fwrite(loop.data(), 4, 512, o); fwrite(top.data(), 4, EX, o); fwrite(topu.data(), 4, EX, o); fwrite(topv.data(), 4, EX, o); fwrite(topf.data(), 4, EX, o);
-                // how much of each particle is spray right now: clear of the closed-up foam surface
+                // how much of each particle is spray right now: clear of the closed-up foam surface.
+                // None of it within a cell of that surface: particles lie that far above it all over the
+                // box, and would be drawn as droplets on calm water.
                 std::vector<float> shut(EX), wide(EX); for (int k = 0; k < EX; k++) { float m = -9; for (int d = -7; d <= 7; d++) m = std::max(m, top[std::clamp(k+d, 0, EX-1)]); wide[k] = m; }
                 for (int k = 0; k < EX; k++) { float m = 9; for (int d = -7; d <= 7; d++) m = std::min(m, wide[std::clamp(k+d, 0, EX-1)]); shut[k] = m; }
                 for (size_t k = 0; k < np; k++) { auto& p = P[k]; int e = (p.p.x - X0)/ex, i = (p.p.x - X0)/h, j = (p.p.y - Y0)/h; float vis = 0;
                     if (e >= 0 && e < EX && i > 1 && j > 1 && i < nx-2 && j < ny-2) { int c = 0; for (int b = -1; b <= 1; b++) for (int a = -1; a <= 1; a++) c += cnt[ic(i+a, j+b)];
-                        float above = p.p.y - shut[e]; vis = std::clamp((above + .015f) / .03f, 0.f, 1.f) * std::clamp((30.f - c) / 14.f, .25f, 1.f); }
+                        float above = p.p.y - shut[e]; vis = std::clamp((above - (float)h) / .03f, 0.f, 1.f) * std::clamp((30.f - c) / 14.f, .25f, 1.f); }
                     track.push_back(p.p.x); track.push_back(p.p.y); track.push_back(vis); }
                 row++;
             }

@@ -66,7 +66,15 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     if t < 0.0 || t >= segs * rows - 0.001 { return o; }
     let seg = floor(t / rows);
     let f = t - seg * rows;
-    let k = u32(fract(g.x * 61.7 + h.y) * (s.q.z - 1.0));
+    // The tracks are the particles most in the air, but mostly there are too few to fill them, and
+    // the rest are not seen. Look for one that flies at some time in this stretch, so that it is the
+    // same droplet all the way.
+    var k = 0u;
+    for (var n = 0.0; n < 6.0; n += 1.0) {
+        k = u32(fract(g.x * 61.7 + h.y + n * 0.381966) * (s.q.z - 1.0));
+        let third = u32(rows) / 3u;
+        if max(max(point(u32(seg), 1u, k).z, point(u32(seg), third + 1u, k).z), max(point(u32(seg), 2u * third + 1u, k).z, point(u32(seg), u32(rows) - 1u, k).z)) >= 0.15 { break; }
+    }
     let a = point(u32(seg), u32(f), k);
     let b = point(u32(seg), u32(f) + 1u, k);
     let d = mix(a, b, fract(f));
