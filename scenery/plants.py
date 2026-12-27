@@ -1,4 +1,4 @@
-"""Coastal plants of Oahu's North Shore, modelled leaf by leaf and photographed for the game.
+"""Plants of the four coasts, modelled leaf by leaf and photographed for the game.
 Each plant is rendered in Cycles, in the game's own sunlight, from VIEWS directions on the seaward side.
 The game shows the picture taken from nearest its camera (app/game/assets/shaders/plants.wesl).
 
@@ -39,14 +39,15 @@ def branch(m, a, b, r0, r1, c, sag=0., n=9, wild=.05):
     p[1:-1] += R.normal(0, wild*L/3, (n-2, 3)); p[1:-1] = (p[:-2] + 2*p[1:-1] + p[2:])/4; m.tube(p, np.linspace(r0, r1, n), c); return p
 
 def broad(kind):
-    """Spreading trees: 0 kamani, dense and dark; 1 monkeypod, a wide umbrella; 2 sea grape / hau, low and ragged."""
+    """Spreading trees: 0 kamani, dense and dark; 1 monkeypod, a wide umbrella; 2 sea grape / hau, low and ragged;
+    3 banyan and 4 breadfruit, the tall round crowns of a wet jungle."""
     m = Mesh(); bark = [.17, .135, .10]
-    H, W, base, lobes, leaves, size = [(10, 5.4, .13, 38, 1400, .20), (10.5, 7.4, .30, 42, 1250, .17), (7.6, 5.2, .04, 32, 1000, .24)][kind]
-    tint = np.array([[.036, .080, .018], [.075, .120, .026], [.060, .105, .024]][kind])
+    H, W, base, lobes, leaves, size = [(10, 5.4, .13, 38, 1400, .20), (10.5, 7.4, .30, 42, 1250, .17), (7.6, 5.2, .04, 32, 1000, .24), (13, 5.0, .10, 46, 1100, .22), (11, 4.2, .10, 34, 1000, .34)][kind]
+    tint = np.array([[.036, .080, .018], [.075, .120, .026], [.060, .105, .024], [.050, .098, .022], [.080, .135, .030]][kind])
     fork = np.array([R.normal(0, .3), R.normal(0, .3), H*base*.9 + .8]); branch(m, [0, 0, -.5], fork, H*.036, H*.027, bark, n=7)
     for k in range(lobes):
-        a, u = k*2.39996 + R.uniform(-.3, .3), math.sqrt((k+.5)/lobes); top = H*(1 - (.42 if kind != 1 else .22)*u**2.2)*R.uniform(.68, 1.0)
-        c = np.array([math.cos(a)*u*W*.84, math.sin(a)*u*W*.84, top - H*.10])*[*[R.uniform(.82, 1.12)]*2, 1]; s = np.array([1.65, 1.65, 1.0 if kind != 1 else .62])*R.uniform(.7, 1.2)*W/5
+        a, u = k*2.39996 + R.uniform(-.3, .3), math.sqrt((k+.5)/lobes); top = H*(1 - [.42, .22, .42, .66, .70][kind]*u**2.2)*R.uniform(.68, 1.0)
+        c = np.array([math.cos(a)*u*W*.84, math.sin(a)*u*W*.84, top - H*.10])*[*[R.uniform(.82, 1.12)]*2, 1]; s = np.array([1.65, 1.65, [1., .62, 1., 1.35, 1.3][kind]])*R.uniform(.7, 1.2)*W/5
         limb = fork + (c-fork)*[.5, .5, .35]; branch(m, fork, limb, H*.017, H*.009, bark, .05); branch(m, limb, c, H*.009, H*.003, bark, .06)
         for _ in range(5): branch(m, c - [0, 0, s[2]*.5], c + unit(R.normal(size=3))*s*.8, .035, .010, bark, n=5)
         n = leaves; d = unit(R.normal(size=(n, 3))); d[:, 2] = np.abs(d[:, 2])*np.where(R.random(n) < .78, 1, -.7); clump = R.integers(0, 60, n); cc = unit(R.normal(size=(60, 3))); d = unit(d*.55 + cc[clump]*[1, 1, .8]*.75)
@@ -62,7 +63,7 @@ def ironwood(kind):
         t = .14 + .84*((k+.5)/150)**.9; foot = trunk[0] + (trunk[-1]-trunk[0])*t; foot[:2] = [np.interp(foot[2], trunk[:, 2], trunk[:, i]) for i in (0, 1)]; a = k*2.39996 + R.uniform(-.4, .4)
         long = H*.25*(1.02-t)**.85*R.uniform(.45, 1.35); tip = foot + [math.cos(a)*long, math.sin(a)*long, long*(.15+.75*t)]; p = branch(m, foot, tip, .012+.055*(1-t), .006, bark, .08, n=7)
         n = int(90 + 300*(1-t)); u = R.random(n)**.7; at = np.stack([np.interp(u*6, range(7), p[:, i]) for i in range(3)], 1) + R.normal(0, .03+.05*long, (n, 3)); fall = unit(np.stack([math.cos(a)+R.normal(0, .8, n), math.sin(a)+R.normal(0, .8, n), R.uniform(-1.6, .7, n)], 1))
-        m.leaves(at, fall, R.normal(size=(n, 3)), R.uniform(.28, .62, n), R.uniform(.018, .036, n), np.array([.060, .082, .036])*R.uniform(.6, 1.45, (n, 1)), .25)
+        m.leaves(at, fall, R.normal(size=(n, 3)), R.uniform(.28, .62, n), R.uniform(.018, .036, n), np.array([.082, .110, .048])*R.uniform(.6, 1.45, (n, 1)), .25)
     return m, H*1.03, H*.52
 
 def palm(kind):
@@ -92,7 +93,29 @@ def scrub(kind):
         m.leaves(p, d + [0, 0, .5] + R.normal(0, .5, (n, 3)), o, R.uniform(.09, .17, n), R.uniform(.045, .07, n), np.array([.090, .165, .036])*R.uniform(.7, 1.35, (n, 1)), .35)
     return m, 2.3, 6.4
 
-PLANTS = [(palm, 0), (palm, 1), (palm, 2), (broad, 0), (broad, 1), (broad, 2), (ironwood, 0), (ironwood, 1), (scrub, 0)]
+def under(kind):
+    """What fills the gaps in a jungle: wild banana, ferns, broad-leaved shrubs."""
+    m = Mesh(); bark = [.12, .11, .06]
+    for k in range(5):
+        a = k*2.4+R.uniform(-.4, .4); foot = np.array([math.cos(a)*1.5*(k > 0), math.sin(a)*1.7*(k > 0), 0]); H = R.uniform(1.6, 2.7); branch(m, foot-[0, 0, .2], foot+[0, 0, H], .11, .07, [.13, .15, .06], n=5, wild=.01)
+        for q in range(9):
+            b = q*2.4+R.uniform(-.3, .3); L = R.uniform(1.4, 2.1); d = np.array([math.cos(b), math.sin(b), 0]); s = np.linspace(0, 1, 13); rise = R.uniform(.5, 1.25); p = foot+[0, 0, H]+d*(s*L*.85)[:, None]+[0, 0, 1]*((rise*s-1.35*s**2)*L*.8)[:, None]; w = .26*np.sin(np.clip(s*.95+.05, 0, 1)*math.pi)**.6; side = np.array([-d[1], d[0], 0]); c = np.array([.095, .165, .032])*R.uniform(.7, 1.25) if q < 8 else np.array([.22, .15, .06])
+            for e in (-1, 1): edge = p+side*(w*e)[:, None]+[0, 0, 1]*(w*.35)[:, None]; m.quads(np.stack([p[:-1], edge[:-1]*.8+edge[1:]*.2, edge[1:], p[1:]], 1), c*R.uniform(.8, 1.2, (12, 1)), .45)
+    for k in range(34):
+        a, u = k*2.39996, math.sqrt((k+.5)/34); c = np.array([math.cos(a)*u*2.7, math.sin(a)*u*2.7, .35+1.0*R.random()*(1.1-u)]); n = 260; d = unit(R.normal(size=(n, 3))); d[:, 2] = np.abs(d[:, 2]); big = R.uniform(.10, .26); col = [[.045, .095, .022], [.080, .140, .030], [.035, .075, .024]][k % 3]
+        m.leaves(c+d*[.6, .6, .55]*R.random((n, 1))**.4, d+[0, 0, .3]+R.normal(0, .4, (n, 3)), unit(d+[0, 0, .8]+R.normal(0, .3, (n, 3))), big*R.uniform(.7, 1.3, n), big*.45*R.uniform(.7, 1.2, n), np.array(col)*R.uniform(.65, 1.35, (n, 1)), .4)
+    return m, 4.3, 6.8
+
+def lyme(kind):
+    """Lyme grass in winter: straw-coloured tufts on black sand and at the edge of the lava."""
+    m = Mesh()
+    for k in range(17):
+        a, u = k*2.39996, math.sqrt((k+.5)/17); c = np.array([math.cos(a)*u*.95, math.sin(a)*u*.95, 0]); n = 170; b = R.uniform(0, 6.3, n); lean = R.uniform(.05, .75, n); H = R.uniform(.35, .85, n)*(1.1-.4*u); d = np.stack([np.cos(b), np.sin(b), b*0], 1)+[.35, .25, 0]; s = np.linspace(0, 1, 5); foot = c+R.normal(0, .13, (n, 3))*[1, 1, 0]
+        p = foot[:, None]+d[:, None]*(lean*H)[:, None, None]*(s**1.8)[None, :, None]+np.array([0, 0, 1.])*(H[:, None]*(s-.28*lean[:, None]*s**2.5))[..., None]; w = np.array([.007, .008, .007, .005, .001]); side = np.stack([-np.sin(b), np.cos(b), b*0], 1)[:, None]*w[None, :, None]*1.5; col = np.where(R.random((n, 1)) < .75, [.36, .29, .15], [.17, .19, .075])*R.uniform(.6, 1.2, (n, 1))
+        for i in range(4): m.quads(np.stack([p[:, i]-side[:, i], p[:, i]+side[:, i], p[:, i+1]+side[:, i+1], p[:, i+1]-side[:, i+1]], 1), col*(.55+.15*i), .3)
+    return m, 1.0, 2.6
+
+PLANTS = [(palm, 0), (palm, 1), (palm, 2), (broad, 0), (broad, 1), (broad, 2), (ironwood, 0), (ironwood, 1), (scrub, 0), (broad, 3), (broad, 4), (under, 0), (lyme, 0)]
 
 def join(target):
     sheet = np.zeros((CELL*len(PLANTS), CELL*VIEWS, 4), np.float32); im = None
@@ -125,6 +148,7 @@ warm = N('ShaderNodeMix'); warm.data_type = 'RGBA'; warm.blend_type = 'MULTIPLY'
 K = nt.links.new; K(at.outputs[0], di.inputs[0]); K(at.outputs[0], warm.inputs[6]); K(warm.outputs[2], tr.inputs[0]); K(at.outputs[1], mx.inputs[0]); K(di.outputs[0], mx.inputs[1]); K(tr.outputs[0], mx.inputs[2]); K(mx.outputs[0], m2.inputs[1]); K(gl.outputs[0], m2.inputs[2]); K(m2.outputs[0], o.inputs[0])
 cam = bpy.data.cameras.new('cam'); cam.type = 'ORTHO'; co = bpy.data.objects.new('cam', cam); sc.collection.objects.link(co); sc.camera = co; cam.clip_end = 200
 for i in ([int(x) for x in rest[0].split(',')] if rest else range(len(PLANTS))):
+    lo.rotation_euler = mathutils.Vector((-.80, .20, .40) if PLANTS[i][0] is lyme else SUN).to_track_quat('Z', 'Y').to_euler() # Iceland has its own sun
     R = np.random.default_rng(40+i); f, k = PLANTS[i]; m, tall, wide = f(k); size = max(tall, wide); me = m.make(); me.materials.append(mat); ob = bpy.data.objects.new('plant', me); sc.collection.objects.link(ob)
     print(f'PLANT {i} {f.__name__} {k}: {len(me.polygons)} faces, picture {size:.1f} m square', flush=True); cam.ortho_scale = size
     for v in range(VIEWS):

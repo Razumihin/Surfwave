@@ -1,11 +1,11 @@
 //! Keyboard. Every key does the same thing whichever camera is on.
-use crate::{Session, view};
+use crate::{Mode, Session, menu, place::PLACES, view};
 use bevy::prelude::*;
 use surfwave_sim::{surf::LINEUP_WAIT, surfer::{Keys, Stage}};
 
 pub const LYING: &str = "SPACE catch the next wave   W out to sea   S to the beach   A/D along the reef   Shift duck dive";
 pub const RIDING: &str = "A/D surfer's left/right: tap to shift line, hold to carve   W/S weight front/back   Shift crouch, release to pump";
-pub const HELP: &str = "P watch the autopilot   C camera   N next set wave   V scenery   1-6 buoy data   7-9 ideal swell   Tab pause";
+pub const HELP: &str = "P watch the autopilot   C camera   N next set wave   V scenery   L wave lab   1-3 measured swell   4-6 ideal swell   Tab pause   Esc menu (place)";
 
 /// Fly over the scenery while the surfer waits; the next good wave comes after it.
 pub fn tour(s: &mut Session) {
@@ -13,17 +13,33 @@ pub fn tour(s: &mut Session) {
     s.tour = Some(0.0);
 }
 
-pub fn keys(mut s: ResMut<Session>, k: Res<ButtonInput<KeyCode>>, time: Res<Time<Real>>, mut exit: MessageWriter<AppExit>) {
+pub fn keys(mut s: ResMut<Session>, k: Res<ButtonInput<KeyCode>>, time: Res<Time<Real>>, ) {
     const DIGITS: [KeyCode; 9] = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9];
+    if s.mode == Mode::Menu {
+        s.input = Keys::default();
+        return; // see menu.rs
+    }
     if s.tour.is_some() {
         s.input = Keys::default();
         if k.just_pressed(KeyCode::Escape) {
-            exit.write(AppExit::Success);
+            menu::open(&mut s);
         } else if k.get_just_pressed().next().is_some() {
             // any key goes straight to the lineup
             s.tour = None;
             s.surf.hasten();
         }
+        return;
+    }
+    if s.lab {
+        // the lab has the keys (see lab.rs)
+        s.input = Keys::default();
+        return;
+    }
+    if k.just_pressed(KeyCode::KeyL) {
+        s.lab = true;
+        s.autopilot = false;
+        s.camera = 1;
+        s.input = Keys::default();
         return;
     }
     if k.just_pressed(KeyCode::KeyV) && s.surf.surfer.stage == Stage::Prone {
@@ -45,10 +61,13 @@ pub fn keys(mut s: ResMut<Session>, k: Res<ButtonInput<KeyCode>>, time: Res<Time
         s.paused = !s.paused;
     }
     if k.just_pressed(KeyCode::Escape) {
-        exit.write(AppExit::Success);
+        menu::open(&mut s);
+        return;
     }
-    for (i, key) in DIGITS.iter().enumerate() {
-        if k.just_pressed(*key) && i < s.surf.swells() {
+    let swells = PLACES[s.place].swells(&s.surf);
+    for (key, &i) in DIGITS.iter().zip(&swells) {
+        if k.just_pressed(*key) {
+            s.pace = 1.0;
             s.surf.set_swell(i, time.elapsed().as_nanos() as u64);
         }
     }
@@ -87,8 +106,7 @@ mod tests {
         let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
         let mut world = World::new();
         world.init_resource::<Time<Real>>();
-        world.init_resource::<Messages<AppExit>>();
-        let mut s = Session { surf: surfwave_sim::surf::Surf::new(&data, 3, 11), autopilot: false, paused: false, camera: 1, input: Keys::default(), tour: None };
+        let mut s = Session { place: 0, surf: surfwave_sim::surf::Surf::new(&data, 3, 11), autopilot: false, paused: false, camera: 1, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who: 0, fitting: false };
         tour(&mut s);
         let far = s.surf.due();
         assert!(far > LINEUP_WAIT + view::TOUR as f64 - 1.0, "{far}");

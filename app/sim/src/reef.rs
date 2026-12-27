@@ -5,17 +5,127 @@
 //! direction. The water shader mirrors `profile`.
 use crate::{G, smoothstep, spectrum::Arrival};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Depth at the foot of the reef, m (the solver's length unit).
 pub const D: f64 = 6.0;
-/// Solver x of the foot of the reef slope.
-const TOE: f64 = 14.0;
-/// The reef bends away into the pass here.
-pub const RIDE_END: f64 = 255.0;
 pub const Z0: f64 = -2600.0;
 pub const NZ: usize = 8192;
 pub const DZ: f64 = 5200.0 / NZ as f64;
+
+/// What makes one reef different from another.
+pub struct Break {
+    pub name: &'static str,
+    /// Folder of the wave library solved for its slope (solver/bake.sh).
+    pub lib: &'static str,
+    /// (z, slope of the edge) along the ride. Empty: the coral reef of `edge_slope`.
+    pub wall: &'static [(f64, f64)],
+    /// How uneven the wall is, as a share of the coral reef's sections.
+    pub sections: f64,
+    /// The ride ends here: the pass, a harbour, the end of the shelf.
+    pub ride_end: f64,
+    /// How far off the deep contours the swell comes for which `wall` was worked out, deg.
+    pub off: f64,
+    /// (z, x) of the waterline, where it was taken from a map; x from the line where waves break.
+    pub shore: &'static [(f64, f64)],
+}
+
+/// Where waves break, metres shoreward of the edge line, for a middling wave.
+pub const BREAKS_AT: f64 = 135.0;
+
+pub static CORAL: Break = Break { name: "coral ledge", lib: "", wall: &[], sections: 1.0, ride_end: 255.0, off: 0.0, shore: &[] };
+
+// The two Icelandic reefs. A 12 s swell from 200 degrees was marched over EMODnet's depths (about
+// 50 x 115 m cells, so nothing smaller is real) and timed along the 4 m contour; the slopes give
+// the same peel. Waterlines are OpenStreetMap's, smoothed.
+/// Thorlakshofn: the swell wraps along a point of round boulders, evenly, all the way to the harbour.
+pub static BOULDERS: Break = Break {
+    name: "boulder point",
+    lib: "boulders",
+    wall: &[(38.0, 0.89), (112.0, 1.12), (185.0, 1.03), (259.0, 1.32), (332.0, 1.22), (403.0, 1.10)],
+    sections: 0.2,
+    ride_end: 340.0,
+    off: 70.0,
+    shore: &[(-2600.0, 2600.0), (-1600.0, 1500.0), (-1000.0, 800.0), (-700.0, 440.0), (-400.0, 170.0), (-200.0, 115.0), (0.0, 110.0), (100.0, 110.0), (200.0, 180.0), (300.0, 339.0), (400.0, 420.0), (600.0, 560.0), (1000.0, 560.0), (1250.0, 850.0), (1500.0, 1150.0), (1800.0, 1300.0), (2200.0, 1170.0), (2600.0, 941.0)],
+};
+/// Hopsnes at Grindavik: a lava shelf with deep water close in. It closes out across the tip; the ride is
+/// round the south-east corner, fast at first.
+pub static LAVA: Break = Break {
+    name: "lava shelf",
+    lib: "lava",
+    wall: &[(20.0, 0.77), (115.0, 0.97), (195.0, 0.99), (270.0, 1.0)],
+    sections: 1.0,
+    ride_end: 230.0,
+    off: 45.0,
+    shore: &[(-2600.0, 2100.0), (-1500.0, 1900.0), (-1200.0, 1600.0), (-1000.0, 1000.0), (-800.0, 427.0), (-600.0, 233.0), (-400.0, 150.0), (-200.0, 140.0), (0.0, 165.0), (100.0, 250.0), (200.0, 420.0), (350.0, 800.0), (500.0, 1150.0), (700.0, 1250.0), (1100.0, 1010.0), (1500.0, 1250.0), (2000.0, 1450.0), (2600.0, 1550.0)],
+};
+
+/// The reef a measured swell belongs to.
+pub fn of_station(station: &str) -> &'static Break {
+    match station {
+        "thorlakshofn" => &BOULDERS,
+        "grindavik" => &LAVA,
+        _ => &CORAL,
+    }
+}
+
+fn along(t: &[(f64, f64)], z: f64) -> f64 {
+    let i = t.partition_point(|p| p.0 <= z).clamp(1, t.len() - 1);
+    let (a, b) = (t[i - 1], t[i]);
+    a.1 + (b.1 - a.1) * ((z - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+}
+
+impl Break {
+    fn slope(&self, z: f64) -> f64 {
+        if self.wall.is_empty() {
+            return edge_slope(z);
+        }
+        // away from the ride the edge keeps to the shore
+        let tail = ((along(self.shore, z + 70.0) - along(self.shore, z - 70.0)) / 140.0).clamp(-1.0, 1.0);
+        let wall = along(self.wall, z) + self.sections * (0.15 * (z / 14.0).cos() + 0.10 * (z / 37.0 + 1.0).cos());
+        if z >= 0.0 {
+            return wall + (tail - wall) * smoothstep(self.ride_end + 40.0, self.ride_end + 160.0, z);
+        }
+        let ledge = 1.6;
+        let far_side = tail + (-1.1 - tail) * smoothstep(-460.0, -300.0, z);
+        let right = ledge + (wall - ledge) * smoothstep(-14.0, 0.0, z);
+        far_side + (right - far_side) * smoothstep(PEAK - 9.0, PEAK + 7.0, z)
+    }
+
+    /// x of the edge at every `DZ` from `Z0`. See `Reef::shape`.
+    fn outline(&self, peel: f64) -> Vec<f32> {
+        let end = self.ride_end;
+        let slant = |z: f64| self.slope(z) * (1.0 + (peel - 1.0) * smoothstep(PEAK - 9.0, PEAK + 7.0, z) * (1.0 - smoothstep(end - 20.0, end + 40.0, z)));
+        let mut x = 0.0;
+        let edge: Vec<f64> = (0..NZ)
+            .map(|i| {
+                let here = x;
+                x += slant(Z0 + i as f64 * DZ) * DZ;
+                here
+            })
+            .collect();
+        let f = -Z0 / DZ;
+        let i = f as usize;
+        let mid = edge[i] + (edge[i + 1] - edge[i]) * (f - i as f64);
+        edge.into_iter().map(|e| (e - mid) as f32).collect()
+    }
+
+    /// x of the mapped waterline at every `DZ` from `Z0`; it leaves the waves some room.
+    pub fn waterline(&self) -> Vec<f32> {
+        let raw: Vec<f64> = self.outline(1.0).into_iter().enumerate().map(|(i, e)| (BREAKS_AT + along(self.shore, Z0 + i as f64 * DZ)).max(e as f64 + BREAKS_AT + 75.0)).collect();
+        // round off the corners of the table
+        let mut sum = vec![0.0];
+        raw.iter().for_each(|v| sum.push(sum[sum.len() - 1] + v));
+        (0..NZ).map(|i| (i.saturating_sub(60), (i + 61).min(NZ))).map(|(a, b)| ((sum[b] - sum[a]) / (b - a) as f64) as f32).collect()
+    }
+}
+
+fn coral_toe() -> f64 {
+    14.0
+}
+fn coral_ramp() -> f64 {
+    0.125
+}
 
 #[derive(Deserialize)]
 pub struct Layer {
@@ -40,9 +150,18 @@ struct Meta {
     segments: usize,
     segment_rows: usize,
     layers: Vec<Layer>,
+    /// Where the slope starts, in depths, and how steep it is.
+    #[serde(default = "coral_toe")]
+    toe: f64,
+    #[serde(default = "coral_ramp")]
+    slope: f64,
 }
 
 pub struct Reef {
+    pub kind: &'static Break,
+    pub toe: f64,
+    pub slope: f64,
+    dir: PathBuf,
     pub n: usize,
     pub rows: usize,
     pub vert: f64,
@@ -59,6 +178,8 @@ pub struct Reef {
     pub segments: usize,
     pub segment_rows: usize,
     pub edge_x: Vec<f32>,
+    /// Goes up whenever the reef changes shape, so the renderer knows.
+    pub shaped: u32,
     pub tunit: f64,
     pub vunit: f64,
 }
@@ -121,20 +242,17 @@ fn edge_slope(z: f64) -> f64 {
 
 impl Reef {
     pub fn load(dir: &Path) -> Self {
+        Self::load_kind(dir, &CORAL)
+    }
+
+    pub fn load_kind(root: &Path, kind: &'static Break) -> Self {
+        let dir = &root.join(kind.lib);
         let m: Meta = serde_json::from_slice(&std::fs::read(dir.join("lib.json")).expect("lib.json")).expect("lib.json");
-        let mut x = 0.0;
-        let mut edge: Vec<f64> = (0..NZ)
-            .map(|i| {
-                let here = x;
-                x += edge_slope(Z0 + i as f64 * DZ) * DZ;
-                here
-            })
-            .collect();
-        let f = -Z0 / DZ;
-        let i = f as usize;
-        let mid = edge[i] + (edge[i + 1] - edge[i]) * (f - i as f64);
-        edge.iter_mut().for_each(|e| *e -= mid);
-        let r = Reef {
+        let mut r = Reef {
+            kind,
+            toe: m.toe,
+            slope: m.slope,
+            dir: root.to_path_buf(),
             n: m.n,
             rows: m.rows,
             vert: m.vert,
@@ -147,12 +265,34 @@ impl Reef {
             track_count: m.tracks,
             segments: m.segments,
             segment_rows: m.segment_rows,
-            edge_x: edge.into_iter().map(|e| e as f32).collect(),
+            edge_x: vec![],
+            shaped: 0,
             tunit: (D / G).sqrt(),
             vunit: (D * G).sqrt(),
         };
+        r.shape(1.0);
         assert_eq!(r.a.len(), r.n * r.rows * r.layers.len(), "wave library size");
         r
+    }
+
+    /// Lay out the reef edge. `peel` stretches how far it slants away along the ride: more than 1
+    /// peels slower, less than 1 faster, until the whole wall comes down at once.
+    pub fn shape(&mut self, peel: f64) {
+        self.edge_x = self.kind.outline(peel);
+        if !self.kind.shore.is_empty() {
+            // not onto the land, however slow the peel
+            self.edge_x.iter_mut().zip(self.kind.waterline()).for_each(|(e, s)| *e = e.min(s - BREAKS_AT as f32 - 50.0));
+        }
+        self.shaped += 1;
+    }
+
+    /// Become another reef, with its own waves.
+    pub fn turn_into(&mut self, kind: &'static Break) {
+        if !std::ptr::eq(self.kind, kind) {
+            let shaped = self.shaped;
+            *self = Self::load_kind(&self.dir.clone(), kind);
+            self.shaped += shaped;
+        }
     }
 
     pub fn edge(&self, z: f64) -> f64 {
@@ -175,7 +315,7 @@ impl Reef {
         Wave {
             layer,
             s,
-            t: d.t + (l.crest_x - TOE) * D / c0,
+            t: d.t + (l.crest_x - self.toe) * D / c0,
             p: d.p.clamp(-0.05, 0.05),
             c0,
             c1: if breaks { l.c * self.vunit * s.sqrt() } else { c0 },

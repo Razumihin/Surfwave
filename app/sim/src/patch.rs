@@ -188,7 +188,7 @@ impl Patch {
         self.press.fill(0.0);
         if let Some(f) = &s.fall {
             let (r, c, above) = self.locate(f.pos.as_vec3())?;
-            if above < 0.2 && f.age < 1.2 {
+            if above < 0.3 && f.wet > 0.0 && f.wet < 0.8 {
                 for q in 0..N * N {
                     let d2 = ((q / N) as f32 - r).powi(2) + ((q % N) as f32 - c).powi(2);
                     self.press[q] = 2600.0 * (-d2 * H * H / 0.10).exp();
@@ -271,10 +271,11 @@ impl Patch {
             }
         };
         if let Some(f) = &s.fall {
-            if f.age > 0.02 && f.vel.y < -1.5 && f.age < 1.0 && self.owed > -50.0 {
-                self.owed -= 60.0 * dt * 10.0;
-                for _ in 0..150 {
-                    throw(f.pos.as_vec3(), Vec3::new(0.0, 3.5, 0.0) + f.vel.as_vec3() * 0.3, 2.6, 0.022);
+            if f.wet > 0.0 && f.wet < 0.22 {
+                // the harder the landing the bigger the splash
+                let hard = (f.hit as f32 / 6.0).min(1.6);
+                for _ in 0..(9000.0 * hard * dt) as usize {
+                    throw(f.pos.as_vec3() + Vec3::Y * 0.15, Vec3::new(0.0, 2.2 + 2.0 * hard, 0.0) + f.vel.as_vec3() * 0.35, 1.2 + 1.8 * hard, 0.020);
                 }
             }
             return;

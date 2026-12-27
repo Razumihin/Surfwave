@@ -68,6 +68,8 @@ pub struct Spectrum {
     /// Wind sea: (kx, kz, amplitude, omega).
     pub chop: [[f32; 4]; CHOP],
     pub hs_reef: f64,
+    /// Slowness along the reef that its shape already allows for, s/m (`Break::off`).
+    lean: f64,
     t: f64,
     eta: f64,
     wave: Option<Partial>,
@@ -98,7 +100,7 @@ fn to_reef(w: f64, th: f64, depth: f64) -> (f64, f64, f64) {
 
 impl Spectrum {
     fn empty(depth: f64, seed: u64) -> Self {
-        Spectrum { depth, rng: Rng::new(seed), comps: vec![], chop: [[1.0, 0.0, 0.0, 1.0]; CHOP], hs_reef: 0.0, t: 0.0, eta: 0.0, wave: None }
+        Spectrum { depth, rng: Rng::new(seed), comps: vec![], chop: [[1.0, 0.0, 0.0, 1.0]; CHOP], hs_reef: 0.0, lean: 0.0, t: 0.0, eta: 0.0, wave: None }
     }
 
     fn add(&mut self, w: f64, th: f64, a0: f64) {
@@ -140,6 +142,38 @@ impl Spectrum {
         s.finish()
     }
 
+    /// A sea made to order. `order` runs from 0, a jumble, to 1, long clean sets.
+    pub fn custom(depth: f64, hs: f64, tp: f64, dir: f64, order: f64, wind: f64, seed: u64) -> Self {
+        let mut s = Self::empty(depth, seed);
+        let fp = 1.0 / tp;
+        let (f0, f1) = (0.6 * fp, 2.2 * fp);
+        let df = (f1 - f0) / COMPONENTS as f64;
+        // a narrow peak in frequency gives sets, a narrow one in direction gives long crests
+        let (gamma, tight) = (1.0 * 25f64.powf(order), 12.0 * 25f64.powf(order));
+        let fs: Vec<(f64, f64)> = (0..COMPONENTS).map(|i| f0 + (i as f64 + s.rng.f()) * df).map(|f| (f, jonswap(f, fp, gamma))).collect();
+        let norm = hs * hs / 16.0 / fs.iter().map(|x| x.1 * df).sum::<f64>();
+        for (f, e) in fs {
+            let off = loop {
+                let x = s.rng.range(-PI / 2.0, PI / 2.0);
+                if s.rng.f() < x.cos().powf(tight) {
+                    break x;
+                }
+            };
+            s.add(TAU * f, (dir.to_radians() + off).clamp(-1.2, 1.2), (2.0 * e * norm * df).sqrt());
+        }
+        let mut s = s.finish();
+        s.set_wind(wind);
+        s
+    }
+
+    /// Replace the wind sea by one of this height, m. The same height always gives the same waves,
+    /// so it can be changed while they are on screen.
+    pub fn set_wind(&mut self, hs: f64) {
+        let rng = std::mem::replace(&mut self.rng, Rng::new(77));
+        self.wind_sea(hs, 3.6, 35f64.to_radians());
+        self.rng = rng;
+    }
+
     fn wind_sea(&mut self, hs: f64, tp: f64, dir: f64) {
         let fp = 1.0 / tp;
         let edge = |i: usize| 0.75 * fp * 4.2f64.powf(i as f64 / CHOP as f64);
@@ -157,6 +191,13 @@ impl Spectrum {
             let th = dir + 0.55 * (self.rng.f() + self.rng.f() + self.rng.f() - 1.5) * 2.0;
             self.chop[i] = [(k * th.cos()) as f32, (k * th.sin()) as f32, ((2.0 * e / m0).sqrt() * hs / 4.0) as f32, w as f32];
         }
+    }
+
+    /// Count directions along the reef from that of a 12 s swell `off` degrees off the deep contours.
+    pub fn lean_from(&mut self, off: f64) {
+        let w = TAU / 12.0;
+        let (k, s, _) = to_reef(w, off.to_radians(), self.depth);
+        self.lean = k * s / w;
     }
 
     /// Same chain from a measured spectrum. Directions are relative to the way the reef faces;
@@ -222,7 +263,7 @@ impl Spectrum {
             if self.eta < 0.0 && e >= 0.0 {
                 let tc = self.t - DT * e / (e - self.eta);
                 if let Some(w) = self.wave {
-                    out = Some(Arrival { t: w.t, h: w.hi - w.lo, period: tc - w.t0, p: -w.stz / w.stt });
+                    out = Some(Arrival { t: w.t, h: w.hi - w.lo, period: tc - w.t0, p: -w.stz / w.stt - self.lean });
                 }
                 self.wave = Some(Partial { t0: tc, t: tc, ..Default::default() });
             }

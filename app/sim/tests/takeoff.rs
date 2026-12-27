@@ -94,7 +94,7 @@ fn a_player_can_catch_waves() {
     };
     let play = &play;
     let rows: Vec<Vec<f64>> = std::thread::scope(|sc| {
-        let jobs: Vec<Vec<_>> = (0..4).map(|kind| [1, 2, 4, 7].into_iter().flat_map(|swell| [5, 6].map(|seed| sc.spawn(move || play(kind, swell, seed)))).collect()).collect();
+        let jobs: Vec<Vec<_>> = (0..4).map(|kind| [1, 2, 4, 6, 9, 13].into_iter().flat_map(|swell| [5, 6].map(|seed| sc.spawn(move || play(kind, swell, seed)))).collect()).collect();
         jobs.into_iter().map(|row| row.into_iter().map(|j| j.join().unwrap()).collect()).collect()
     });
     let mut good = 0;
@@ -103,8 +103,8 @@ fn a_player_can_catch_waves() {
         println!("{kind}: stood up {stood} of {}, still riding after 5 s {rode}", row.len());
         good += rode;
     }
-    assert!(rows[0].iter().filter(|r| **r > 0.0).count() >= 6, "one key is enough");
-    assert!(good * 10 >= 32 * 6, "most players get a real ride");
+    assert!(rows[0].iter().filter(|r| **r > 0.0).count() >= 9, "one key is enough");
+    assert!(good * 10 >= 48 * 6, "most players get a real ride");
 }
 
 /// Paddling goes where the player points, from any heading.

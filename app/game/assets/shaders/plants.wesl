@@ -1,11 +1,11 @@
 // Plants photographed in Blender, sunlight and all (scenery/plants.py): cards that turn to the
 // camera and show the picture taken from its side.
-import super::sky::HORIZON;
+import super::sky::haze;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
 
 const VIEWS: f32 = 8.0;
-const KINDS: f32 = 9.0;
+const KINDS: f32 = 13.0;
 const SPREAD: f32 = 3.4906585; // the pictures cover this angle, centred on the sea
 const PI: f32 = 3.14159265;
 
@@ -64,7 +64,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let c = mix(picture(in.uv, in.pick.x, in.pick.w), picture(in.uv, in.pick.y, in.pick.w), in.pick.z);
     if c.a < 0.12 { discard; }
     var col = c.rgb * vec3<f32>(in.tint, mix(1.0, in.tint, 0.8), in.tint);
-    col = mix(HORIZON * 0.97, col, exp(-length(view.world_position.xyz - in.world) * 0.000060));
+    col = mix(haze() * 0.97, col, exp(-length(view.world_position.xyz - in.world) * 0.000060));
     // sharpen the rim to about a pixel, whatever the distance
     return vec4<f32>(col, clamp((c.a - 0.45) / max(fwidth(c.a), 0.05) + 0.5, 0.0, 1.0));
 }

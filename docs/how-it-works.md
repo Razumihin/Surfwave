@@ -1,0 +1,125 @@
+# How Surfwave works
+
+    buoy spectrum -> shoal + refract to reef edge -> individual waves -> solved breaking slices -> 3D peel -> board
+
+## The reefs
+
+The two Pacific places share one fictional coral reef. The Icelandic ones have their own (`Break` in `reef.rs`):
+
+| | Coral ledge | Boulder point, Thorlakshofn | Lava shelf, Hopsnes |
+|---|---|---|---|
+| Slope of the bed | 1:8 | 1:20 (the depths say 1:16 to 1:30) | 1:14 |
+| Peel | 7-8 m/s | an even 7-10 m/s for 340 m | 12 m/s, easing to 9 |
+| Break to shore | wide lagoon | about 100 m | about 150 m |
+
+A 12 s swell from 200 degrees was marched over EMODnet's depths (emodnet-bathymetry.eu; cells of 50 x 115 m) and
+timed along the 4 m contour; the edge of each reef is shaped to peel the same. Waterlines are OpenStreetMap's
+(ODbL), smoothed. Each slope has its own solved waves. What the depths do not show is invented: the ledge where one
+takes off, bumps in the wall, and everything under about 100 m in size. The Hopsnes lighthouse really stands some
+900 m from the rideable corner; here it is nearer.
+To add a place: a station in `data/fetch_buoys.py`, an entry in `PLACES`, a picture from `solver/panorama.cpp`.
+
+## Catching a wave
+
+Waves stand up first at the peak (`PEAK` in `reef.rs`) and peel away from it. Too early and the wave is not
+steep enough to slide down, too late and it throws you: a paddler has a window of about half a second. So
+going for a wave is one decision, and the surfer works out the rest: `Surf::go` rehearses different starting
+times and paddling strengths with the same physics as the ride and uses the one that ends best. Paddling can
+be up to four times as strong as a real surfer's when that is what it takes; the wave still has to pick the
+board up. A wave that cannot be made is let go by, and a surfer left alone holds their place in the lineup.
+`tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player.
+
+## How the live water works
+
+A full 3D particle simulation was measured first (`cargo run -p gpubench`): on an M4, 7 m3 of water at
+8 cm resolution takes a whole 60 fps frame, too little and too coarse to carry a board. Instead:
+
+- `layer.rs`: free-surface waves on a 9 m x 9 m grid at 7 cm, solved by FFT so every ripple length has
+  its true speed. Tested against wave theory, Kelvin's wake angle and towing-tank drag of planing hulls.
+- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. The
+  board's weight presses on it; its slope pushes back as drag and side force, and bumps jolt the board.
+  Droplets are thrown by the rail, fly, and leave foam where they land.
+
+## How the surfer works
+
+- `surfer.rs`: planing lift and drag, fins and buried rail as lifting surfaces that can stall into a
+  slide, and a rider who steers by leaning. A lean only holds if a turn supports it.
+- `people/`: a man and a woman, shaped from MakeHuman's body (CC0), dressed, rigged and animated by scripts in
+  Blender and exported to `man.glb` and `woman.glb`. Its README tells how to rebuild them or edit the animations by hand.
+  Each wears light clothes in warm water and a hooded wetsuit, boots and gloves in cold: the place decides.
+- `actions.rs` picks and blends those animations from what is happening: paddle stroke, sitting, diving,
+  standing up, lean, crouch, load. `body.rs` keeps them true to the physics: feet planted on the deck by IK,
+  body balanced against gravity plus acceleration, every joint following as a damped spring.
+- A fall (`Fall` in `surfer.rs`) starts from the posture of that moment and turns over according to its cause: over the
+  nose, over the low rail, with the lip, off swept feet, or sitting back when the wave is lost. The wave holds the body
+  under for longer the bigger it is; then it floats up, head first, and treads water beside the board on its leash.
+
+To reshape the reef change `edge_slope()` in `app/sim/src/reef.rs`; the shader follows automatically.
+
+## Rebuilding the waves
+
+Rebuild the wave libraries (`bake.sh` lists the three slopes; a few minutes each, on ten cores). By hand:
+
+    cd solver && mkdir -p lib
+    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"
+    clang++ breaker.cpp $F -o breaker && clang++ whitewater.cpp $F -o whitewater
+    for h in 0.34 0.40 0.46 0.53 0.61 0.70; do ./breaker $h 0.35 0.125 lib/h$h.bin; done
+    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 > lib/w$h.log; done < starts.txt
+    python3 bake_lib.py ../app/data $(while read h k; do echo "$h=lib/h$h.bin,lib/w$h.bin,$k"; done < starts.txt)
+
+`starts.txt` holds the frame at which each wave is handed over, a few frames before its lip lands. The last
+argument of `whitewater` prints the lip position from both solvers over that overlap.
+
+## How the whitewater works
+
+- `solver/whitewater.cpp` takes the exact water state from the overturning solver just before the lip lands
+  and continues with a 2D free-surface Navier-Stokes solver (APIC particles, 9 cm cells on the 6 m reef):
+  impact, splash-up, tube collapse, bore. The two solvers agree on the lip to a few centimetres.
+- `bake_lib.py` turns that into the outline of the water, its speed, trapped air and droplet tracks.
+- The game replays it along the reef with a ragged edge. Droplets finer than the simulation are added on
+  top, driven by how fast the simulated splash is moving. The simulated speed shoves the board.
+
+## How the land works
+
+Everything on land is modelled by scripts in `scenery/` and rendered in Blender; nothing is downloaded, so there
+are no outside sources or licences. (Photographs on Wikimedia Commons were looked at for reference, not used.)
+
+| Script | Makes | What it is |
+|---|---|---|
+| `ground.py` | `ground.png`, `ground_shape.png` | Sand, turf, forest floor, boulders, moss, broken lava and bare rock, built piece by piece on repeating squares and photographed from above: colour and height, slope and shade. |
+| `buildings.py` | `buildings.bin`, `buildings.png` | 20 models: beach houses, lifeguard tower, fales, church, Icelandic houses, fish works, both lighthouses, a trawler, a canoe. Light, eave shadows and wear are baked in, in the sun of their own place. |
+| `rocks.py` | `rocks.bin` | Lava blocks, boulders and rock shelves in three grades of detail. |
+| `plants.py` | `plants.png` | Cards showing pictures taken from eight directions, so 45,000 trees cost two triangles each. |
+
+- `world.rs` lays out each coast and places all this; `scenery.rs` loads it. `Place::shore()` is the waterline, which
+  the water shader gets as a table. Terrain and shoreline do not depend on `scenery/`.
+- `land.wesl` lays the materials by what each corner of the ground says it is: high parts of one show through low
+  parts of the next, and snow fills hollows first. With distance a larger, turned copy takes over, so squares do not
+  show. `coat()` there lists what each place is made of. Stones take the rock from three sides and are black where wet.
+- Shadows of trees, houses and stones on the ground are worked out once at the start (`Shade` in `scenery.rs`).
+- The sun must not move: it is baked into plants, buildings, shadows and the horizon. If a `Light` in `place.rs`
+  changes, change it in `buildings.py`, `plants.py` and `panorama.cpp` too.
+- Mountains and their clouds are one picture on the sky dome, shifted a little as the camera moves. Waimea's is laid
+  out like Oahu's North Shore (Koolau range left, Kaala and Kaena Point right), not measured from it.
+- The lighthouses follow the real ones: Hopsnes an orange tower with a red lantern, Hafnarnes at Thorlakshofn a bare
+  slab of concrete.
+
+Rebuild (each script takes a list of numbers, so jobs can run side by side; `cargo build` afterwards, as the models
+are part of the program):
+
+    bl() { /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python "$@"; }
+    bl scenery/rocks.py -- app/game/assets/rocks.bin
+    for s in ground buildings; do bl scenery/$s.py -- /tmp/$s; bl scenery/$s.py -- /tmp/$s join app/game/assets; done
+    bl scenery/plants.py -- /tmp/plants; bl scenery/plants.py -- /tmp/plants join app/game/assets/plants.png
+    cd solver && clang++ panorama.cpp -O3 -ffast-math -std=c++17 -lz -o panorama && ./panorama ../app/game/assets/horizon.png
+
+`panorama.cpp` lists the commands for the other three horizons. `buildings.py -- /tmp/buildings 8 look` also saves a
+view of model 8.
+
+## Known limits
+
+The coral reef is fictional and is turned to face each buoy's average swell. Waves over 4.6 m
+are capped to the largest shape in the library. Each spectral wave becomes a solitary wave of the same
+height, so period sets the timing but not the shape. The whitewater is
+solved in cross-section: its raggedness along the crest is added, not simulated.
+Slices do not exchange water along the crest and waves do not interact. The board stays on the surface (no airs). The live water covers 9 m around the board, does not change the big wave.

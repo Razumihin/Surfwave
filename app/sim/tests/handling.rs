@@ -29,7 +29,7 @@ fn keys_are_predictable() {
         assert!(s.end.is_none() && hi - lo < 0.35);
         let (_, _, base) = ride(h, p, 5.4, off);
         let mut turned = vec![];
-        for len in [0.10, 0.25, 0.8] {
+        for len in [0.10, 0.25, 0.5, 0.8, 1.0] {
             for lean in [-1.0, 1.0] {
                 let (s, _, log) = ride(h, p, 5.4, |t| (t > 4.0).then(|| Keys { lean: if t < 4.0 + len { lean } else { 0.0 }, ..Default::default() }));
                 let k = log.len().min(base.len()) - 1;
@@ -38,7 +38,43 @@ fn keys_are_predictable() {
                 turned.push(peak.abs());
             }
         }
-        assert!(turned[..2].iter().all(|t| (1.0..13.0).contains(t)), "a tap is a nudge");
-        assert!(turned[4] > 28.0 && turned[5] > 35.0, "a hold is a carve");
+        assert!(turned[..4].iter().all(|t| (1.0..9.0).contains(t)), "a tap is a nudge");
+        assert!(turned[4..6].iter().all(|t| (6.0..20.0).contains(t)), "a short press is still fine steering");
+        assert!(turned[8] > 28.0 && turned[9] > 28.0, "a hold is a carve");
+    }
+}
+
+/// A player keeps the board near the top of the wave with short presses, looking only now and then.
+#[test]
+fn the_top_of_the_wave_can_be_held() {
+    for (h, p) in [(2.0, 0.012), (2.6, 0.015), (3.4, 0.02)] {
+        for goal in [0.75, 0.85, 0.92] {
+            let reef = Reef::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"));
+            let w = reef.make_wave(&Arrival { t: 0.0, h, period: 14.0, p });
+            let mut s = Surfer::take_off(&reef, w, w.t);
+            let mut water = Patch::new(&reef, &s, w.t);
+            let (dt, mut t, mut press, mut log) = (1.0 / 60.0, 0.0, (0.0, 0.0), vec![]);
+            let mut next = 4.0;
+            while t < 14.0 && s.end.is_none() {
+                if t > next {
+                    // up the face is the rider's right
+                    let off = goal - (s.pos.y + 0.5 * s.vel.y) / w.crest_h;
+                    press = (-off.signum(), if off.abs() < 0.05 { 0.0 } else { t + (off.abs() * 1.2).clamp(0.08, 0.4) });
+                    next = t + 0.6;
+                }
+                let k = Keys { lean: if t < press.1 { press.0 } else { 0.0 }, ..Default::default() };
+                let c = (t > 4.0).then(|| s.hands(k, dt));
+                s.step(&reef, w.t + t, dt / 2.0, c);
+                s.step(&reef, w.t + t + dt / 2.0, dt / 2.0, c);
+                t += dt;
+                water.step(&reef, &mut s, w.t + t, dt);
+                if t > 6.0 { log.push(s.pos.y / w.crest_h); }
+            }
+            let mean = log.iter().sum::<f64>() / log.len() as f64;
+            let sd = (log.iter().map(|y| (y - mean).powi(2)).sum::<f64>() / log.len() as f64).sqrt();
+            println!("h {h} goal {goal}: {t:.1} s, mean {mean:.2} sd {sd:.3} max {:.2} {:?}", log.iter().fold(0.0f64, |a, b| a.max(*b)), s.end);
+            // the thin top of a small wave throws the board over; elsewhere high lines are safe
+            assert!((s.end.is_none() && sd < 0.08) || (h < 2.5 && goal > 0.8), "h {h} goal {goal}");
+        }
     }
 }

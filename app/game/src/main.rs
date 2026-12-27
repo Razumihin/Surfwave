@@ -1,11 +1,17 @@
 //! Surfwave: a Pacific reef break driven by measured swell.
 //!
 //! Test flags: --shots <dir> saves staged scenes and quits; --live <dir> plays normally for a
-//! minute, saving a picture every few seconds; --bench prints frame times
-//! without vsync and quits; --swell <0..8> picks the starting swell.
+//! minute, saving a picture every few seconds; --horizon <dir> looks all round from low and high
+//! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame times
+//! without vsync and quits, of riding or with --flight of the flight over the scenery; --swell <n> picks the starting swell and with it the place, --place <n>
+//! another place; --surfer man|woman picks who surfs.
 mod control;
+mod lab;
+mod menu;
 mod noise;
+mod place;
 mod rider;
+mod scenery;
 mod view;
 mod water;
 mod world;
@@ -16,7 +22,13 @@ use bevy::{
     window::{PresentMode, WindowLevel, WindowResolution},
 };
 use std::path::PathBuf;
-use surfwave_sim::{surf::Surf, surfer::{Keys, Stage}};
+use surfwave_sim::{actions::PEOPLE, surf::Surf, surfer::{Keys, Stage}};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Menu,
+    Free,
+}
 
 /// Everything the renderer and controls need to know about the running session.
 #[derive(Resource)]
@@ -28,6 +40,17 @@ pub struct Session {
     pub input: Keys,
     /// Seconds into the flight over the scenery, while it lasts.
     pub tour: Option<f32>,
+    /// The wave lab is open.
+    pub lab: bool,
+    /// How fast time runs: 1 is real time.
+    pub pace: f32,
+    pub mode: Mode,
+    /// Which of `place::PLACES` this is.
+    pub place: usize,
+    /// Who surfs, one of `actions::PEOPLE`.
+    pub who: usize,
+    /// Choosing them in the menu: they stand before the camera.
+    pub fitting: bool,
 }
 
 #[derive(Resource, Default)]
@@ -35,6 +58,16 @@ struct TestRun {
     shots: Option<PathBuf>,
     /// Watch the game exactly as launched, saving a picture every few seconds.
     live: Option<PathBuf>,
+    /// Look all round for the edge of the world.
+    horizon: Option<PathBuf>,
+    /// Time the flight over the scenery instead of a ride.
+    flight: bool,
+    /// Fly over the scenery, stopping for pictures.
+    tour: Option<PathBuf>,
+    /// Come off the board in several ways, one picture after another.
+    falls: Option<PathBuf>,
+    /// Work the start menu from the keyboard.
+    menu: Option<PathBuf>,
     clock: f32,
     bench: bool,
     frame: u32,
@@ -44,11 +77,21 @@ struct TestRun {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-    let test = TestRun { shots: after("--shots").map(PathBuf::from), live: after("--live").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), ..default() };
+    let test = TestRun { shots: after("--shots").map(PathBuf::from), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
     let swell = after("--swell").and_then(|s| s.parse().ok()).unwrap_or(3);
-    let watch = test.bench || test.shots.is_some() || test.live.is_some();
+    let place = after("--place").and_then(|s| s.parse::<usize>().ok()).filter(|p| *p < place::PLACES.len());
+    let watch = test.bench || test.shots.is_some() || test.falls.is_some() || test.live.is_some() || test.horizon.is_some() || test.tour.is_some() || test.menu.is_some();
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data");
+    let menu = test.menu.is_some();
     let present_mode = if test.bench { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
+    let mut surf = Surf::new(&data, swell, 11);
+    if let Some(p) = place
+        && !place::PLACES[p].swells(&surf).contains(&swell)
+    {
+        place::arrive(&mut surf, p, 11);
+    }
+    let who = after("--surfer").and_then(|n| PEOPLE.iter().position(|p| *p == n)).unwrap_or(0);
+    surf.send(who);
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window { title: "Surfwave".into(), resolution: WindowResolution::new(1280, 720), present_mode, focused: !watch || test.bench,
@@ -57,23 +100,28 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(Session { surf: Surf::new(&data, swell, 11), autopilot: watch, paused: false, camera: if watch { 0 } else { 1 }, input: Keys::default(), tour: None })
+        .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch, paused: false, camera: if watch { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
         .insert_resource(test)
-        .add_plugins((water::WaterPlugin, world::WorldPlugin, rider::RiderPlugin, view::ViewPlugin))
-        .add_systems(Startup, move |mut s: ResMut<Session>| if !watch { control::tour(&mut s) })
+        .add_plugins((water::WaterPlugin, world::WorldPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
+        .add_systems(Startup, move |mut s: ResMut<Session>| if !watch || menu { menu::open(&mut s) })
         .add_systems(Update, (control::keys, test_run, advance).chain())
+        .add_systems(PreUpdate, work_menu.after(bevy::input::InputSystems))
+        .add_systems(PostUpdate, look_round.before(TransformSystems::Propagate))
         .run();
 }
 
 fn advance(mut s: ResMut<Session>, time: Res<Time>, test: Res<TestRun>) {
-    if s.paused || test.shots.is_some() {
+    if s.paused || test.shots.is_some() || test.falls.is_some() {
         return;
     }
     let input = (!s.autopilot || s.tour.is_some()).then_some(s.input);
-    s.surf.frame(time.delta_secs_f64(), input);
+    let pace = s.pace as f64;
+    s.surf.frame(time.delta_secs_f64() * pace, input);
     if let Some(t) = s.tour {
         let t = t + time.delta_secs();
-        s.tour = (t < view::TOUR).then_some(t);
+        // behind the menu it goes round and round, over the best part
+        let round = s.mode == Mode::Menu && t > view::TOUR - 6.0;
+        s.tour = if round { Some(0.0) } else { (t < view::TOUR).then_some(t) };
     }
 }
 
@@ -139,6 +187,52 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("{name}.png"))));
         }
     }
+    if let Some(dir) = t.falls.clone() {
+        const EVERY: u32 = 8; // frames drawn to save one picture
+        const PICTURES: u32 = 20;
+        const WAYS: [&str; 3] = ["balance", "foam", "nose"];
+        let Some(f) = t.frame.checked_sub(60) else { return };
+        let (way, n, phase) = ((f / (EVERY * PICTURES)) as usize, f / EVERY % PICTURES, f % EVERY);
+        let Some(&name) = WAYS.get(way) else {
+            if phase == EVERY - 1 {
+                exit.write(AppExit::Success);
+            }
+            return;
+        };
+        let surf = &mut s.surf;
+        let dt = 1.0 / 60.0;
+        if n == 0 && phase == 0 {
+            surf.skip();
+            for _ in 0..60 * 600 {
+                let b = &surf.surfer;
+                if b.end.is_none() && if name == "nose" { b.stage == Stage::Prone && b.speed_water > 3.0 && surf.due() < 1.0 } else { b.time_up() > 5.0 } {
+                    break;
+                }
+                surf.advance(dt, None);
+            }
+            // now it goes wrong
+            for _ in 0..60 * 20 {
+                match name {
+                    "balance" => surf.surfer.balance = -1.0,
+                    "nose" => surf.surfer.pearl = 2.0,
+                    _ => {}
+                }
+                surf.advance(dt, Some(Keys { weight: if name == "foam" { -1.0 } else { 0.0 }, ..default() }));
+                if surf.surfer.end.is_some() {
+                    break;
+                }
+            }
+            info!("{name}: {:?}", surf.surfer.end);
+            s.camera = 5;
+        } else if phase == 0 {
+            for _ in 0..12 {
+                s.surf.advance(dt, None);
+            }
+        }
+        if phase == 4 {
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("{name}{n:02}.png"))));
+        }
+    }
     if let Some(dir) = t.live.clone() {
         let was = t.clock;
         t.clock += time.delta_secs();
@@ -151,8 +245,25 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             exit.write(AppExit::Success);
         }
     }
+    if let Some(dir) = t.tour.clone() {
+        // the same moments every time, however fast it runs
+        const STOPS: [f32; 10] = [0.5, 4.0, 6.5, 8.5, 10.5, 12.0, 13.5, 15.0, 17.0, 19.0];
+        let Some(f) = t.frame.checked_sub(90) else { return };
+        let (n, phase) = ((f / 12) as usize, f % 12);
+        match STOPS.get(n) {
+            Some(&at) => s.tour = Some(at),
+            None if phase == 11 => _ = exit.write(AppExit::Success),
+            None => {}
+        }
+        if phase == 6 && n < STOPS.len() {
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("tour{n}.png"))));
+        }
+    }
     if t.bench {
-        if t.frame == 100 {
+        if t.flight && s.tour.is_none() && t.frame > 100 {
+            s.tour = Some(0.0);
+        }
+        if t.frame == 100 && !t.flight {
             for _ in 0..60 * 600 {
                 if s.surf.surfer.time_up() > 3.0 && s.surf.riding() {
                     break;
@@ -161,14 +272,60 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             }
         }
         // only count frames spent riding: that is when everything is on screen
-        if t.frame > 120 && s.surf.riding() {
+        if t.frame > 120 && (t.flight || s.surf.riding()) {
             t.times.push(time.delta_secs() * 1000.0);
         }
-        if t.times.len() >= 600 || t.frame > 20000 && !t.times.is_empty() {
+        if t.times.len() >= if t.flight { 900 } else { 600 } || t.frame > 20000 && !t.times.is_empty() {
             t.times.sort_by(f32::total_cmp);
             let n = t.times.len();
             info!("bench: median {:.2} ms, 99th percentile {:.2} ms ({:.0} fps median)", t.times[n / 2], t.times[n * 99 / 100], 1000.0 / t.times[n / 2]);
             exit.write(AppExit::Success);
         }
+    }
+}
+
+/// `--menu`: turns through surfers, places and swells with the keys, takes a picture of each, and surfs.
+fn work_menu(mut commands: Commands, t: Res<TestRun>, s: Res<Session>, mut k: ResMut<ButtonInput<KeyCode>>, mut mouse: ResMut<Messages<CursorMoved>>, mut exit: MessageWriter<AppExit>) {
+    use KeyCode::*;
+    let Some(dir) = t.menu.clone() else { return };
+    const KEYS: [Option<KeyCode>; 13] = [None, Some(ArrowDown), Some(ArrowRight), Some(ArrowDown), Some(ArrowRight), Some(ArrowRight), Some(ArrowUp), Some(ArrowRight), Some(ArrowDown), Some(ArrowDown), Some(ArrowRight), Some(ArrowUp), Some(Enter)];
+    const EVERY: u32 = 40;
+    mouse.clear(); // whoever is at the desk
+    let Some(f) = t.frame.checked_sub(90) else { return };
+    let (n, phase) = ((f / EVERY) as usize, f % EVERY);
+    if n >= KEYS.len() {
+        exit.write(AppExit::Success);
+        return;
+    }
+    if let Some(key) = KEYS[n] {
+        if phase == 0 { k.press(key) }
+        if phase == 2 { k.release(key) }
+    }
+    if phase == 30 {
+        info!("menu {n}: {:?} -> {} / {} / {} / menu open {}", KEYS[n], PEOPLE[s.who], place::PLACES[s.place].name, s.surf.title, s.mode == Mode::Menu);
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("menu{n}.png"))));
+    }
+}
+
+/// `--horizon`: the camera is taken from wherever it was and turned through eight directions at
+/// each viewpoint. 0 deg is the open sea, 90 deg down the line.
+fn look_round(mut commands: Commands, t: Res<TestRun>, mut cam: Single<&mut Transform, With<Camera3d>>, mut exit: MessageWriter<AppExit>) {
+    let Some(dir) = t.horizon.clone() else { return };
+    const EYES: [Vec3; 4] = [vec3(-30.0, 4.0, -60.0), vec3(110.0, 42.0, 0.0), vec3(235.0, 27.0, 170.0), vec3(385.0, 11.0, 20.0)];
+    const WARM: u32 = 90;
+    const EVERY: u32 = 12;
+    let Some(f) = t.frame.checked_sub(WARM) else { return };
+    let (n, phase) = ((f / EVERY) as usize, f % EVERY);
+    let Some(&eye) = EYES.get(n / 8) else {
+        if phase == EVERY - 1 {
+            exit.write(AppExit::Success);
+        }
+        return;
+    };
+    let turn = (n % 8) as f32 * 45.0;
+    let (sin, cos) = turn.to_radians().sin_cos();
+    **cam = Transform::from_translation(eye).looking_to(vec3(-cos, -0.06, sin), Vec3::Y);
+    if phase == 5 {
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("eye{}_{turn:03}.png", n / 8))));
     }
 }

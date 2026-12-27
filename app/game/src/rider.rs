@@ -1,39 +1,44 @@
-//! The surfer and surfboard on screen: the character made in Blender, board with fins, leash.
-use crate::Session;
+//! The surfers and surfboard on screen: the people made in Blender (`people/`), board with fins, leash.
+use crate::{Session, place::{PLACES, Style}};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
-    gltf::GltfLoaderSettings,
+    gltf::{GltfLoaderSettings, GltfMaterialName},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
-use surfwave_sim::{actions::RIG, body};
+use surfwave_sim::{actions::PEOPLE, body::{self, figure}, surf::RIDER_UP};
 
 #[derive(Component)]
 struct Board;
 /// The rider's root: rides with the board, or tumbles free of it after a fall.
 #[derive(Component)]
 struct Rider;
-/// A bone of the character, by its place in the rig.
+/// One of `PEOPLE`; only the one chosen in the menu is seen.
 #[derive(Component)]
-struct Bone(usize);
+struct Person(usize);
+/// A bone: whose, and its place in their rig.
+#[derive(Component)]
+struct Bone(usize, usize);
+/// Worn, or skin seen, only in warm (0) or cold (1) water.
+#[derive(Component)]
+struct Worn(usize);
 #[derive(Component)]
 struct Leash(Handle<Mesh>);
 
 pub struct RiderPlugin;
 impl Plugin for RiderPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, place.after(crate::advance));
+        app.add_systems(Startup, setup).add_systems(Update, (place.after(crate::view::move_camera), wear).after(crate::advance));
     }
 }
 
 const LENGTH: f32 = 1.85;
 const WIDTH: f32 = 0.49;
 const THICK: f32 = 0.060;
-const DECK: f32 = 0.055; // deck height above the riding surface
-/// Where the leash meets the ankle strap in the bind pose (`leash_cuff` in build_surfer.py).
-const CUFF: Vec3 = vec3(0.105, 0.137, 0.070);
+/// Where the leash meets the ankle strap, from the ankle in the bind pose (`cuff` in people/build.py).
+const CUFF: Vec3 = vec3(0.0, 0.050, 0.062);
 
 /// Half width along the board, t = 0 at the tail, 1 at the nose.
 fn outline(t: f32) -> f32 {
@@ -191,38 +196,74 @@ fn setup(
         ],
     ));
 
-    // --- body: built by character/build_surfer.py ---
-    let surfer = assets
-        .load_builder()
-        .with_settings(|s: &mut GltfLoaderSettings| {
-            // kept in memory so that `dress` can add smaller copies of the textures
-            s.load_materials = RenderAssetUsages::all();
-            s.load_animations = false; // played by the simulation, see actions.rs
-            s.load_cameras = false;
-            s.load_lights = false;
-        })
-        .load(GltfAssetLabel::Scene(0).from_asset("surfer.glb"));
-    commands.spawn((Rider, WorldAssetRoot(surfer), Transform::default(), Visibility::Inherited)).observe(dress);
+    // --- people: built by people/build.py ---
+    let rider = commands.spawn((Rider, Transform::default(), Visibility::Inherited)).id();
+    for (who, name) in PEOPLE.iter().enumerate() {
+        let scene = assets
+            .load_builder()
+            .with_settings(|s: &mut GltfLoaderSettings| {
+                // kept in memory so that `dress` can add smaller copies of the textures
+                s.load_materials = RenderAssetUsages::all();
+                s.load_animations = false; // played by the simulation, see actions.rs
+                s.load_cameras = false;
+                s.load_lights = false;
+            })
+            .load(GltfAssetLabel::Scene(0).from_asset(format!("{name}.glb")));
+        commands.spawn((Person(who), ChildOf(rider), WorldAssetRoot(scene), Transform::default(), Visibility::Hidden)).observe(dress);
+    }
 }
 
-/// When the character has loaded: find its bones, never cull it, smooth its textures at a distance.
+/// Show whoever surfs, in what they wear here.
+fn wear(s: Res<Session>, mut people: Query<(&Person, &mut Visibility), Without<Worn>>, mut worn: Query<(&Worn, &mut Visibility), Without<Person>>) {
+    let show = |v: &mut Mut<Visibility>, on: bool| v.set_if_neq(if on { Visibility::Inherited } else { Visibility::Hidden });
+    for (p, mut v) in &mut people {
+        show(&mut v, p.0 == s.who);
+    }
+    let cold = (PLACES[s.place].style == Style::Iceland) as usize;
+    for (w, mut v) in &mut worn {
+        show(&mut v, w.0 == cold);
+    }
+}
+
+/// When a person has loaded: find their bones and clothes, never cull them, smooth their textures at a distance.
 fn dress(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
+    people: Query<&Person>,
     children: Query<&Children>,
     names: Query<&Name>,
-    skins: Query<&MeshMaterial3d<StandardMaterial>>,
-    mats: Res<Assets<StandardMaterial>>,
+    skins: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
 ) {
+    let Ok(&Person(who)) = people.get(ready.entity) else { return };
+    let bones = &figure(who).rig.names;
     let mut done = vec![];
     for e in children.iter_descendants(ready.entity) {
-        if let Some(i) = names.get(e).ok().and_then(|n| RIG.names.iter().position(|b| b == n.as_str())) {
-            commands.entity(e).insert(Bone(i));
+        let skin = skins.get(e).ok();
+        if let (Ok(n), None) = (names.get(e), skin) {
+            if let Some(i) = bones.iter().position(|b| b == n.as_str()) {
+                commands.entity(e).insert(Bone(who, i));
+            }
+            if let Some(k) = ["_warm", "_cold"].iter().position(|w| n.ends_with(w)) {
+                commands.entity(e).insert(Worn(k));
+            }
         }
-        let Ok(m) = skins.get(e) else { continue };
+        let Some((m, kind)) = skin else { continue };
         commands.entity(e).insert(NoFrustumCulling);
-        let Some(m) = mats.get(&m.0) else { continue };
+        let Some(mut m) = mats.get_mut(&m.0) else { continue };
+        match kind.map_or("", |k| &k.0) {
+            // strands keep their depth and stay soft
+            "Hair" => m.alpha_mode = AlphaMode::AlphaToCoverage,
+            // the clear front of the eye is left out
+            // a little light comes through where the sun is behind
+            "Skin" => {
+                m.diffuse_transmission = 0.18;
+                m.perceptual_roughness = 1.0;
+            }
+            "Eyes" => m.alpha_mode = AlphaMode::Mask(0.5),
+            _ => {}
+        }
         for h in [&m.base_color_texture, &m.normal_map_texture, &m.metallic_roughness_texture, &m.occlusion_texture].into_iter().flatten() {
             if !done.contains(&h.id()) {
                 done.push(h.id());
@@ -267,35 +308,56 @@ fn place(
     mut rider: Single<&mut Transform, (With<Rider>, Without<Board>, Without<Bone>)>,
     mut bones: Query<(&Bone, &mut Transform), (Without<Board>, Without<Rider>)>,
     leash: Single<&Leash>,
+    cam: Single<&Transform, (With<Camera3d>, Without<Board>, Without<Rider>, Without<Bone>)>,
+    time: Res<Time<Real>>,
+    mut shown: Local<(f32, Option<usize>)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let b = &s.surf.surfer;
     let (at, rot) = s.surf.board;
-    let deck = Transform::from_translation(at).with_rotation(rot);
+    let mut deck = Transform::from_translation(at).with_rotation(rot);
+    let (mut body, mut fall) = (&s.surf.body, &b.fall);
+    let posing;
+    let now = s.fitting.then_some(s.who);
+    *shown = (if shown.1 == now { shown.0 + time.delta_secs() } else { 0.0 }, now);
+    if s.fitting {
+        // turning slowly before the camera, beside the menu, first seen from the front
+        let t = shown.0;
+        posing = body::posing(s.who, t);
+        (body, fall) = (&posing, &None);
+        let ahead = Transform::from_translation(cam.translation).looking_to(cam.forward().with_y(0.0), Vec3::Y);
+        let middle = cam.translation + cam.forward() * 3.7;
+        deck = Transform::from_translation(middle + ahead.right() * 2.4 - Vec3::Y * 0.95).with_rotation(ahead.rotation * Quat::from_rotation_y(-1.9 - 0.45 * t));
+    }
     **board = deck;
-    let pose = &s.surf.body.pose;
-    **rider = match &b.fall {
-        None => deck.mul_transform(Transform::from_xyz(0.0, DECK - 0.03, 0.0)),
+    let pose = &body.pose;
+    **rider = match fall {
+        None => deck.mul_transform(Transform::from_xyz(0.0, RIDER_UP, 0.0)),
+        // turning about the hips
         Some(f) => {
-            // spin about the hips
-            let spin = Quat::from_axis_angle(vec3(0.6, 0.2, 0.75).normalize(), f.angle as f32) * deck.rotation;
-            Transform::from_translation(f.pos.as_vec3() - spin * pose[body::PELVIS].pos).with_rotation(spin)
+            let rot = f.rot.as_quat();
+            Transform::from_translation(f.pos.as_vec3() - rot * pose[body::PELVIS].pos).with_rotation(rot)
         }
     };
-    let joints = s.surf.body.skeleton();
-    for (bone, mut t) in &mut bones {
-        let j = joints[bone.0];
-        *t = if bone.0 == 0 {
+    let joints = body.skeleton();
+    let rig = &body.who.rig;
+    for (&Bone(who, i), mut t) in &mut bones {
+        if who != s.who {
+            continue;
+        }
+        let j = joints[i];
+        *t = if i == 0 {
             Transform::from_translation(j.pos).with_rotation(j.rot)
         } else {
-            let up = joints[RIG.parent[bone.0]];
+            let up = joints[rig.parent[i]];
             let back = up.rot.inverse();
             Transform::from_translation(back * (j.pos - up.pos)).with_rotation(back * j.rot)
         };
     }
     // leash from the tail to the swivel at the back of the ankle strap, in board space
     let shin = pose[body::SHIN[1]];
-    let swivel = shin.pos + shin.rot * (CUFF - body::bind()[body::SHIN[1]]);
+    let bind = &body.who.bind;
+    let swivel = shin.pos + shin.rot * (bind[body::FOOT[1]] + CUFF - bind[body::SHIN[1]]);
     let ankle = deck.compute_affine().inverse().transform_point3(rider.transform_point(swivel));
     let plug = vec3(0.0, 0.075, 0.86);
     let slack = (1.0 - plug.distance(ankle) / 1.9).max(0.0) * 0.38;

@@ -194,4 +194,4 @@ if __name__ == '__main__':
     with ProcessPoolExecutor(6) as ex: res = list(ex.map(one, sys.argv[2:]))
     for i, x in enumerate('abct'): open(os.path.join(out, f'lib_{x}.bin'), 'wb').write(b''.join(r[i+1] for r in res))
     for r in res: print({k: v if isinstance(v, list) else round(v, 3) for k, v in r[5].items()})
-    json.dump(dict(n=res[0][0], rows=ROWS, vert=VERT, dt=res[0][5]['dt'], reef=0.35, tracks=TRACKS, segments=SEGS, segment_rows=SEG, layers=[r[5] for r in res]), open(os.path.join(out, 'lib.json'), 'w'), indent=1)
+    json.dump(dict(n=res[0][0], rows=ROWS, vert=VERT, dt=res[0][5]['dt'], reef=0.35, slope=float(os.environ.get('SLOPE', .125)), toe=float(os.environ.get('TOE', 14)), tracks=TRACKS, segments=SEGS, segment_rows=SEG, layers=[r[5] for r in res]), open(os.path.join(out, 'lib.json'), 'w'), indent=1)

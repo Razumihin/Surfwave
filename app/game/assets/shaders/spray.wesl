@@ -1,6 +1,6 @@
 // Spray of the breaking wave: droplets from the splash simulation, replayed at every station
 // along the reef. Each quad picks a place, a droplet track and a moment; nothing is stored.
-import super::sky::HORIZON;
+import super::sky::haze;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -29,7 +29,7 @@ fn hash(p: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(v >> vec3<u32>(8u)) / 16777216.0;
 }
 fn edge(z: f32) -> f32 {
-    let f = clamp((z - s.q.x) / s.q.y, 0.0, f32(arrayLength(&reef)) - 1.001);
+    let f = clamp((z - s.q.x) / s.q.y, 0.0, f32(arrayLength(&reef) / 2u) - 1.001);
     let i = u32(f);
     return mix(reef[i], reef[i + 1u], f - f32(i));
 }
@@ -95,5 +95,5 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let lit = 0.92 + 0.10 * in.corner.y;
-    return vec4<f32>(mix(vec3<f32>(0.96, 0.98, 1.0) * lit, HORIZON, 0.08), in.alpha * smoothstep(1.0, 0.3, length(in.corner)));
+    return vec4<f32>(mix(vec3<f32>(0.96, 0.98, 1.0) * lit, haze(), 0.08), in.alpha * smoothstep(1.0, 0.3, length(in.corner)));
 }

@@ -72,7 +72,7 @@ fn wave_heights_match_spectrum() {
 #[test]
 fn sessions_run() {
     std::thread::scope(|scope| {
-        for k in 0..9 {
+        for k in 0..12 {
             scope.spawn(move || {
                 let mut s = Surf::new(&data(), k, 11);
                 let (mut frames, mut falls, mut stood) = (0, 0, 0.0);

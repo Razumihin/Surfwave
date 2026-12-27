@@ -9,3 +9,8 @@ solver/panorama
 __pycache__/
 .DS_Store
 .claude/settings.local.json
+
+# local archives
+*.tar.gz
+*.bundle
+*.blend1

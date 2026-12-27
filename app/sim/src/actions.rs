@@ -1,13 +1,14 @@
-//! The surfer's skeleton and actions, read from the file Blender exports (`character/` builds it).
+//! The surfers' skeletons and actions, read from the files Blender exports (`people/` builds them).
 //!
 //! Everything is kept as turns away from the bind pose: `turn[i]` rotates bone `i` relative to its
 //! parent, in axes that line up with the world when the surfer stands in the bind pose. That makes
 //! poses easy to blend, add and correct whatever way the bones happen to point in Blender.
 use glam::{Quat, Vec3};
 use serde_json::Value;
-use std::{collections::HashMap, sync::LazyLock};
+use std::collections::HashMap;
 
-const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../game/assets/surfer.glb");
+/// Who can be chosen to surf; each is `<name>.glb` in the game's assets.
+pub const PEOPLE: [&str; 2] = ["man", "woman"];
 
 /// A pose: where the hips are (board space) and how every bone is turned.
 #[derive(Clone, Debug)]
@@ -60,20 +61,23 @@ pub struct Rig {
     clips: HashMap<String, Clip>,
 }
 
-pub static RIG: LazyLock<Rig> = LazyLock::new(|| Rig::load(&std::fs::read(FILE).unwrap_or_else(|e| panic!("{FILE}: {e}"))));
-
 impl Rig {
     pub fn bone(&self, name: &str) -> usize {
-        self.names.iter().position(|n| n == name).unwrap_or_else(|| panic!("surfer.glb has no bone {name}"))
+        self.names.iter().position(|n| n == name).unwrap_or_else(|| panic!("the surfer has no bone {name}"))
     }
     pub fn clip(&self, name: &str) -> &Clip {
-        self.clips.get(name).unwrap_or_else(|| panic!("surfer.glb has no action {name}"))
+        self.clips.get(name).unwrap_or_else(|| panic!("the surfer has no action {name}"))
+    }
+
+    pub fn of(who: usize) -> Rig {
+        let file = format!("{}/../game/assets/{}.glb", env!("CARGO_MANIFEST_DIR"), PEOPLE[who]);
+        Rig::load(&std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}")))
     }
 
     fn load(glb: &[u8]) -> Rig {
         let word = |i: usize| u32::from_le_bytes(glb[i..i + 4].try_into().unwrap()) as usize;
         let text = word(12);
-        let doc: Value = serde_json::from_slice(&glb[20..20 + text]).expect("surfer.glb: bad header");
+        let doc: Value = serde_json::from_slice(&glb[20..20 + text]).expect("surfer: bad header");
         let bin = &glb[28 + text..];
         let int = |v: &Value| v.as_u64().unwrap_or(0) as usize;
         let floats = |accessor: usize| -> Vec<f32> {
@@ -90,8 +94,8 @@ impl Rig {
         let nums = |v: &Value| -> Vec<f32> { v.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default() };
 
         // skeleton, parents first
-        let nodes = doc["nodes"].as_array().expect("surfer.glb: no nodes");
-        let joints: Vec<usize> = doc["skins"][0]["joints"].as_array().expect("surfer.glb: no skin").iter().map(int).collect();
+        let nodes = doc["nodes"].as_array().expect("surfer: no nodes");
+        let joints: Vec<usize> = doc["skins"][0]["joints"].as_array().expect("surfer: no skin").iter().map(int).collect();
         let local = |n: usize| {
             let (t, r) = (nums(&nodes[n]["translation"]), nums(&nodes[n]["rotation"]));
             (if t.len() == 3 { Vec3::from_slice(&t) } else { Vec3::ZERO }, if r.len() == 4 { Quat::from_slice(&r).normalize() } else { Quat::IDENTITY })

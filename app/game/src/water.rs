@@ -1,5 +1,5 @@
 //! The sea surface, sky dome and spray: custom materials fed from the simulation.
-use crate::{Session, noise};
+use crate::{Session, noise, place::PLACES};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
@@ -20,7 +20,9 @@ use surfwave_sim::{
     smoothstep,
 };
 
-const SLOTS: usize = 10;
+/// Waves on screen at once. They last 128 s and are at least 6 s apart (`Surf::feed`); the outermost
+/// carries the open sea, so none may be left out.
+const SLOTS: usize = 24;
 const DROPS: u32 = 90000;
 /// Metres of reef behind the landing point that carry spray.
 const SPRAY_REACH: f32 = 48.0;
@@ -40,6 +42,8 @@ struct WaterParams {
     q: Vec4,
     r: Vec4,
     live: Vec4,
+    sea: Vec4,
+    bed: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -63,9 +67,15 @@ struct WaterMaterial {
     arc: Handle<ShaderBuffer>,
 }
 
-/// GPU copies of the live water, refreshed every frame.
+/// GPU copies of the live water, refreshed every frame, and of the reef, when it changes shape.
 #[derive(Resource)]
 struct Live {
+    /// Edge of the reef, then the waterline, at every `DZ` from `Z0`.
+    reef: Handle<ShaderBuffer>,
+    shaped: (u32, usize),
+    /// The wave library: points, extra, crest, tracks; and which reef it is of.
+    library: (Handle<ShaderBuffer>, Handle<ShaderBuffer>, Handle<ShaderBuffer>, Handle<ShaderBuffer>),
+    kind: &'static str,
     layer: Handle<ShaderBuffer>,
     arc: Handle<ShaderBuffer>,
     drops: Handle<ShaderBuffer>,
@@ -146,6 +156,10 @@ material!(SkyMaterial, ShaderRef::Default, "shaders/skydome.wesl", AlphaMode::Op
 material!(DropMaterial, "shaders/drops.wesl".into(), "shaders/drops.wesl", AlphaMode::Blend);
 material!(SprayMaterial, "shaders/spray.wesl".into(), "shaders/spray.wesl", AlphaMode::Blend);
 
+/// The far land of every place.
+#[derive(Resource)]
+struct Horizons(Vec<Handle<Image>>);
+
 #[derive(Component)]
 struct Slot(usize);
 #[derive(Component)]
@@ -166,12 +180,17 @@ impl Plugin for WaterPlugin {
     }
 }
 
+/// How far the sea reaches along the reef and out from it, m: past where haze hides it. The same as
+/// FAR in water.wesl.
+const FAR: f32 = 25000.0;
+
 /// Grid of (profile index, local spacing, along-reef position); the shader does the rest.
 fn grid(n: usize, stride: usize, spacing: impl Fn(f32) -> f32) -> Mesh {
     let cols: Vec<usize> = (0..n - 1).step_by(stride).chain([n - 1]).collect();
-    let (mut v, mut ix, mut z, mut rows) = (vec![], vec![], -2400.0f32, 0u32);
-    while z < 2400.0 {
-        let d = spacing(z);
+    let (mut v, mut ix, mut z, mut rows) = (vec![], vec![], -FAR, 0u32);
+    while z < FAR {
+        // ever longer strides beyond the part with waves on it
+        let d = spacing(z).max((z.abs() - 2400.0) * 0.15);
         v.extend(cols.iter().map(|&i| [i as f32, d, z]));
         z += d;
         rows += 1;
@@ -203,6 +222,10 @@ fn setup(
     let reef = &s.surf.reef;
     let noise = images.add(noise::texture());
     let live = Live {
+        reef: buffers.add(ShaderBuffer::from(lines(reef, s.place))),
+        shaped: (reef.shaped, s.place),
+        library: (buffers.add(ShaderBuffer::from(reef.a.clone())), buffers.add(ShaderBuffer::from(reef.b.clone())), buffers.add(ShaderBuffer::from(reef.crest.clone())), buffers.add(ShaderBuffer::from(reef.tracks.clone()))),
+        kind: reef.kind.lib,
         layer: buffers.add(ShaderBuffer::from(vec![[0.0f32; 2]; N * N])),
         arc: buffers.add(ShaderBuffer::from(vec![-1.0f32; N * SPAN])),
         drops: buffers.add(ShaderBuffer::from(vec![[0.0f32; 4]; LIVE_DROPS])),
@@ -213,10 +236,10 @@ fn setup(
         layer: live.layer.clone(),
         arc: live.arc.clone(),
         params: WaterParams::default(),
-        points: buffers.add(ShaderBuffer::from(reef.a.clone())),
-        extra: buffers.add(ShaderBuffer::from(reef.b.clone())),
-        crest: buffers.add(ShaderBuffer::from(reef.crest.clone())),
-        reef: buffers.add(ShaderBuffer::from(reef.edge_x.clone())),
+        points: live.library.0.clone(),
+        extra: live.library.1.clone(),
+        crest: live.library.2.clone(),
+        reef: live.reef.clone(),
         noise: noise.clone(),
     };
     // slot 0 follows the ridden wave's pocket and is dense there
@@ -225,9 +248,11 @@ fn setup(
     for i in 0..SLOTS {
         commands.spawn((Slot(i), Mesh3d(if i == 0 { fine.clone() } else { coarse.clone() }), MeshMaterial3d(water.add(base.clone())), NoFrustumCulling, NotShadowCaster, Visibility::Hidden));
     }
-    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(8000.0).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: Vec4::ZERO, noise, horizon: assets.load("horizon.png") })), NoFrustumCulling, NotShadowCaster));
+    let horizons = PLACES.each_ref().map(|p| assets.load(p.horizon));
+    commands.spawn((SkyDome, Mesh3d(meshes.add(Sphere::new(1.6 * FAR).mesh().ico(6).unwrap())), MeshMaterial3d(sky.add(SkyMaterial { params: vec4(0.0, PLACES[s.place].view[0], PLACES[s.place].view[1], 0.0), noise, horizon: horizons[s.place].clone() })), NoFrustumCulling, NotShadowCaster));
+    commands.insert_resource(Horizons(horizons.to_vec()));
 
-    let m = SprayMaterial { params: default(), tracks: buffers.add(ShaderBuffer::from(reef.tracks.clone())), reef: base.reef.clone() };
+    let m = SprayMaterial { params: default(), tracks: live.library.3.clone(), reef: base.reef.clone() };
     commands.spawn((LipSpray, Mesh3d(meshes.add(droplets(DROPS))), MeshMaterial3d(spray.add(m)), NoFrustumCulling, NotShadowCaster));
     let quads = meshes.add(droplets(LIVE_DROPS as u32));
     commands.spawn((Mesh3d(quads), MeshMaterial3d(droplet.add(DropMaterial { drops: live.drops.clone(), motion: live.motion.clone() })), NoFrustumCulling, NotShadowCaster));
@@ -241,6 +266,12 @@ fn droplets(n: u32) -> Mesh {
         ix.extend([0, 1, 2, 0, 2, 3].map(|k| i * 4 + k));
     }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, v).with_inserted_indices(Indices::U32(ix))
+}
+
+/// What the shaders know of the reef's outline: its edge, then the waterline.
+fn lines(reef: &Reef, place: usize) -> Vec<f32> {
+    let n = reef.edge_x.len();
+    reef.edge_x.iter().copied().chain((0..n).map(|i| PLACES[place].shore((Z0 + i as f64 * DZ) as f32))).collect()
 }
 
 fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
@@ -276,19 +307,25 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
         m.params = WaterParams {
             waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1))],
             chop: surf.sea.chop.map(Vec4::from_array),
-            p: vec4(0.0, shift as f32, reef.tunit as f32, reef.dt as f32),
+            p: vec4(surf.surfer.pos.x as f32, shift as f32, reef.tunit as f32, reef.dt as f32),
             q: vec4(reef.vert as f32, reef.n as f32, reef.rows as f32, D as f32),
-            r: vec4(Z0 as f32, DZ as f32, 0.0, surf.t as f32),
+            r: vec4(Z0 as f32, DZ as f32, surf.surfer.pos.z as f32, surf.t as f32),
+            bed: vec4(reef.toe as f32, 0.65 / reef.slope as f32, if reef.kind.shore.is_empty() { 0.16 } else { 0.06 }, 0.0),
+            sea: vec4(PLACES[s.place].sea[0], PLACES[s.place].sea[1], PLACES[s.place].sea[2], 0.0),
             // only the ridden wave carries live water
             live: if slot.0 == 0 { vec4(surf.water.row0 as f32 * H, H, N as f32, SPAN as f32) } else { Vec4::ZERO },
         };
     }
 }
 
-fn update_sky(s: Res<Session>, cam: Single<&Transform, (With<Camera3d>, Without<SkyDome>)>, mut dome: Single<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>, mut mats: ResMut<Assets<SkyMaterial>>) {
+fn update_sky(s: Res<Session>, far: Res<Horizons>, cam: Single<&Transform, (With<Camera3d>, Without<SkyDome>)>, mut dome: Single<(&mut Transform, &MeshMaterial3d<SkyMaterial>), With<SkyDome>>, mut mats: ResMut<Assets<SkyMaterial>>) {
     dome.0.translation = cam.translation;
     if let Some(mut m) = mats.get_mut(&dome.1.0) {
         m.params.x = s.surf.t as f32;
+        if m.horizon != far.0[s.place] {
+            m.horizon = far.0[s.place].clone();
+            [m.params.y, m.params.z] = PLACES[s.place].view;
+        }
     }
 }
 
@@ -296,7 +333,7 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
     let (surf, reef) = (&s.surf, &s.surf.reef);
     // the wave that is breaking nearest to the surfer
     let landing = |w: &Wave| reef.pocket_z(w, surf.t - reef.lip_time(w));
-    let breaking = |w: &&Wave| w.breaks && landing(w) > PEAK + 0.5 && landing(w) < 420.0;
+    let breaking = |w: &&Wave| w.breaks && landing(w) > PEAK + 0.5 && landing(w) < reef.kind.ride_end + 165.0;
     let near = |w: &Wave| (landing(w) - surf.surfer.pos.z).abs();
     let found = surf.waves.iter().filter(breaking).min_by(|a, b| near(a).total_cmp(&near(b)));
     let on = found.is_some();
@@ -318,6 +355,35 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
 fn update_live(s: Res<Session>, mut live: ResMut<Live>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut mats: ResMut<Assets<DropMaterial>>) {
     let live = &mut *live;
     let p = &s.surf.water;
+    let reef = &s.surf.reef;
+    if live.shaped != (reef.shaped, s.place)
+        && let Some(mut b) = buffers.get_mut(&live.reef)
+    {
+        live.shaped = (reef.shaped, s.place);
+        b.clear();
+        b.extend(lines(reef, s.place));
+    }
+    if live.kind != reef.kind.lib {
+        // another reef brings its own solved waves; the tables are all of one size
+        live.kind = reef.kind.lib;
+        let l = &live.library;
+        if let Some(mut b) = buffers.get_mut(&l.0) {
+            b.clear();
+            b.extend(reef.a.iter().copied());
+        }
+        if let Some(mut b) = buffers.get_mut(&l.1) {
+            b.clear();
+            b.extend(reef.b.iter().copied());
+        }
+        if let Some(mut b) = buffers.get_mut(&l.2) {
+            b.clear();
+            b.extend(reef.crest.iter().copied());
+        }
+        if let Some(mut b) = buffers.get_mut(&l.3) {
+            b.clear();
+            b.extend(reef.tracks.iter().copied());
+        }
+    }
     if let Some(mut b) = buffers.get_mut(&live.layer) {
         b.clear();
         b.extend(p.layer.eta.iter().zip(&p.layer.foam).map(|(e, f)| [*e, *f]));

@@ -11,9 +11,9 @@
 use crate::{
     G,
     patch::Feel,
-    reef::{RIDE_END, Reef, Wave},
+    reef::{Reef, Wave},
 };
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 
 const RHO: f64 = 1025.0;
 /// Rider and board, kg.
@@ -46,6 +46,8 @@ pub const POP_UP: f64 = 0.9;
 /// Seconds after standing during which the drop and first turn are made for a player who does
 /// not steer.
 const FIRST_TURN: f64 = 4.0;
+/// The highest line held with the keys released, as a share of the crest height.
+const HIGH_LINE: f64 = 0.82;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
@@ -138,10 +140,67 @@ pub struct Go {
 /// The rider after coming off: a tumbling body, separate from the board.
 #[derive(Clone, Copy, Debug)]
 pub struct Fall {
+    /// The hips.
     pub pos: DVec3,
     pub vel: DVec3,
-    pub angle: f64,
+    /// Which way the hips are turned, and how fast that changes (rad/s, in the world).
+    pub rot: DQuat,
+    pub spin: DVec3,
     pub age: f64,
+    /// Seconds since hitting the water, and how hard, m/s; both 0 in the air.
+    pub wet: f64,
+    pub hit: f64,
+    /// Seconds the wave keeps the body under.
+    pub held: f64,
+}
+
+/// Leash from the tail of the board to the hips, at full stretch, m.
+const LEASH: f64 = 2.7;
+/// Hips below the surface when floating upright.
+const FLOAT: f64 = 0.52;
+
+impl Fall {
+    /// 0 = under and being thrown about, 1 = head out, treading water.
+    pub fn up(&self) -> f64 {
+        crate::smoothstep(self.held - 0.5, self.held + 0.5, self.wet)
+    }
+
+    fn step(&mut self, level: f64, white: f64, h: f64, dt: f64) {
+        self.age += dt;
+        if self.wet == 0.0 && self.pos.y > level - 0.15 {
+            self.vel.y -= G * dt;
+            self.vel *= 1.0 - 0.1 * dt;
+        } else {
+            if self.wet == 0.0 {
+                self.hit = self.vel.length();
+                // the water stops a flat body hard and its spin with it
+                self.vel *= 0.7;
+                self.spin *= 0.6;
+            }
+            self.wet += dt;
+            let (up, held) = (self.up(), (1.0 - self.wet / self.held).max(0.0));
+            // pressed down and carried along by the broken wave, then lifted by the lungs
+            let lift = 1.5 + 12.5 * up;
+            self.vel.y += (lift * (level - FLOAT - self.pos.y).clamp(-1.0, 1.5) - (2.5 + 3.0 * up) * self.vel.y - 5.0 * held * (0.4 + white)) * dt;
+            // the wave may drop away from under a floating body: only water holds it up
+            self.vel.y -= G * crate::smoothstep(level - 0.35, level + 0.05, self.pos.y) * dt;
+            let flow = DVec3::new(3.2 * white * held, 0.0, 0.0);
+            for (v, w) in [(&mut self.vel.x, flow.x), (&mut self.vel.z, flow.z)] {
+                *v += (w - *v) * 2.0 * dt;
+            }
+            // eddies turn the body one way and another, less and less
+            let wild = (0.35 + white) * (4.0 + 2.5 * h) * held;
+            let a = self.age * 5.0 + self.held * 40.0;
+            let eddy = DVec3::new((a * 1.1).sin() + 0.6 * (a * 0.47).cos(), 0.7 * (a * 0.8 + 1.0).sin(), (a * 0.9 + 2.0).cos() + 0.6 * (a * 0.61).sin());
+            // head up again: air in the lungs and a kick of the legs
+            let head = self.rot * DVec3::Y;
+            let rise = head.cross(DVec3::Y) + if head.y < -0.95 { self.rot * DVec3::X * 0.3 } else { DVec3::ZERO };
+            let sure = crate::smoothstep(0.35 * self.held, self.held + 0.2, self.wet);
+            self.spin += (eddy * wild + rise * 26.0 * sure - self.spin * (1.6 + 6.5 * sure)) * dt;
+        }
+        self.pos += self.vel * dt;
+        self.rot = (DQuat::from_scaled_axis(self.spin * dt) * self.rot).normalize();
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -415,7 +474,7 @@ impl Surfer {
             None
         };
         if self.end.is_some() {
-            self.fall = Some(Fall { pos: self.pos + n * 0.3, vel: self.vel * 0.9 + DVec3::Y * 1.5, angle: 1.2, age: 0.0 });
+            self.come_off(reef, t, n * 0.3, self.vel * 0.9 + DVec3::Y * 1.5);
         } else if c.stand && under < 0.1 && (self.gliding() || self.speed_water > 4.0) {
             self.stage = Stage::Up;
             self.time = 1e-9;
@@ -431,22 +490,13 @@ impl Surfer {
     /// Advance one step. `input` of None hands the board to the autopilot.
     pub fn step(&mut self, reef: &Reef, t: f64, dt: f64, input: Option<Controls>) {
         self.time += dt;
-        if let Some(f) = &mut self.fall {
-            f.age += dt;
+        if let Some(mut f) = self.fall {
             let level = reef.height(&self.wave, f.pos.x, f.pos.z, t);
-            let sunk = f.pos.y < level;
-            // plunge, then float up to the surface and move with the water
-            f.vel.y += if sunk { 14.0 * (level - 0.25 - f.pos.y) - 5.0 * f.vel.y } else { -G } * dt;
-            let drag = if sunk { 2.0 } else { 0.1 };
-            f.vel.x -= f.vel.x * drag * dt;
-            f.vel.z -= f.vel.z * drag * dt;
-            f.pos += f.vel * dt;
-            f.angle += 5.0 * dt / (1.0 + if sunk { 3.0 * f.age } else { 0.0 });
-            self.vel *= 1.0 - 1.5 * dt;
-            self.pos += self.vel * dt;
-            let level = reef.height(&self.wave, self.pos.x, self.pos.z, t);
-            self.pos.y += (level + 0.05 - self.pos.y) * 8.0 * dt;
-            self.roll += (0.25 * (self.time * 5.0).sin() - self.roll) * 2.0 * dt;
+            // broken water around the body, not out on the shoulder
+            let near = crate::smoothstep(9.0, 3.0, (f.pos.x - reef.crest_x(&self.wave, f.pos.z, t)).abs());
+            f.step(level, reef.broken(&self.wave, f.pos.z, t) * near, self.wave.h, dt);
+            self.drift(reef, t, dt, &mut f);
+            self.fall = Some(f);
             return;
         }
         if self.stage == Stage::Prone {
@@ -567,7 +617,7 @@ impl Surfer {
         if self.end == Some(End::Channel) {
             return; // gliding out over the shoulder
         }
-        self.end = if self.pos.z > RIDE_END {
+        self.end = if self.pos.z > reef.kind.ride_end {
             Some(End::Channel)
         } else if n.y < 0.12 && broken < 0.5 {
             Some(End::Lip)
@@ -588,8 +638,68 @@ impl Surfer {
         }
         if self.end.is_some_and(|e| e != End::Channel) {
             let pop = n * 1.5 + DVec3::Y * 1.5 - left * self.side_force.clamp(-10.0, 10.0) * 0.15;
-            self.fall = Some(Fall { pos: self.pos + n * 0.7, vel: self.vel * 0.8 + pop, angle: 0.0, age: 0.0 });
+            self.come_off(reef, t, n * 0.7, self.vel * 0.8 + pop);
         }
+    }
+
+    /// Part from the board. How the body turns over depends on what went wrong.
+    fn come_off(&mut self, reef: &Reef, t: f64, up: DVec3, vel: DVec3) {
+        let on = self.deck(reef, t);
+        let along = (self.vel * DVec3::new(1.0, 0.0, 1.0)).normalize_or(self.fwd);
+        // toppling toward `d`
+        let over = |d: DVec3| DVec3::Y.cross(d);
+        let beach = DVec3::X;
+        let low = over(self.fwd.cross(DVec3::Y).normalize_or(beach)) * -self.lean.x.signum();
+        let (spin, kick) = match self.end {
+            // the lip takes the body with it, head first
+            Some(End::Pitched | End::Lip) => (over((beach + along * 0.5).normalize()) * 3.4 + DVec3::Y * 0.8, 0.6),
+            // the board stops, the body does not
+            Some(End::Pearl) => (over(self.fwd) * 4.2 + DVec3::Y * 0.5, 0.8),
+            // feet swept from under
+            Some(End::Whitewater) => (over(beach) * 2.6 + low * 0.8 + DVec3::Y * 1.2, 0.9),
+            // off the inside or outside rail
+            Some(End::Balance) => (low * 2.4 + over(along) * 0.9, 0.4),
+            // no speed left: sits down backward into the water
+            _ => (over(-along) * 0.9 + low * 0.4, -0.7),
+        };
+        let held = match self.end {
+            Some(End::Shoulder | End::Lost) => 0.6,
+            _ => (0.7 + 0.25 * self.wave.h).min(1.6),
+        };
+        self.fall = Some(Fall { pos: self.pos + up, vel: vel + DVec3::Y * kick, rot: DQuat::IDENTITY, spin, age: 0.0, wet: 0.0, hit: 0.0, held });
+        (self.pos, self.fwd, self.normal) = on;
+        // pushed off with the feet, the board shoots away and turns over
+        self.vel += self.fwd * 1.0 + DVec3::Y * 1.2;
+    }
+
+    /// The board on its own, on the end of the leash.
+    fn drift(&mut self, reef: &Reef, t: f64, dt: f64, f: &mut Fall) {
+        let level = reef.height(&self.wave, self.pos.x, self.pos.z, t) + 0.05;
+        if self.pos.y > level + 0.02 {
+            self.vel.y -= G * dt;
+        } else {
+            self.vel.y += (60.0 * (level - self.pos.y) - 9.0 * self.vel.y) * dt;
+        }
+        self.vel.x *= 1.0 - 1.1 * dt;
+        self.vel.z *= 1.0 - 1.1 * dt;
+        // the cord stretches, then snaps the board back and tugs at the ankle
+        let cord = f.pos - self.pos;
+        let long = cord.length();
+        if long > LEASH {
+            let pull = cord / long * (22.0 * (long - LEASH));
+            self.vel += pull * dt;
+            f.vel -= pull * 0.12 * dt;
+        }
+        self.pos += self.vel * dt;
+        // settles bottom up after a hard fall, else the right way
+        let over = if matches!(self.end, Some(End::Shoulder | End::Lost)) { 0.0 } else { std::f64::consts::PI * if self.lean.x < 0.0 { -1.0 } else { 1.0 } };
+        let rock = 0.14 * (f.age * 3.1).sin() + 0.08 * (f.age * 5.3).sin();
+        self.roll += (over + rock - self.roll) * 3.2 * dt;
+        self.trim += (0.10 * (f.age * 2.3).sin() - self.trim) * 3.0 * dt;
+        self.normal = (self.normal + (DVec3::Y - self.normal) * 4.0 * dt).normalize();
+        let turn = DQuat::from_rotation_y(1.6 * (-0.9 * f.age).exp() * dt);
+        self.fwd = turn * self.fwd;
+        self.fwd = (self.fwd - self.normal * self.fwd.dot(self.normal)).normalize();
     }
 
     /// Profile index nearest to `p` in its slice, searching around `from`.
@@ -610,7 +720,7 @@ impl Surfer {
     /// tail. Returns (centre, forward, up) before roll and trim.
     pub fn deck(&self, reef: &Reef, t: f64) -> (DVec3, DVec3, DVec3) {
         if self.fall.is_some() {
-            return (self.pos, self.fwd, DVec3::Y);
+            return (self.pos, self.fwd, self.normal);
         }
         let on = |d: f64| {
             let q = self.pos + self.fwd * d;
@@ -649,8 +759,9 @@ impl Surfer {
         (at.as_vec3() + up * lift, rot)
     }
 
-    /// Turn key presses into body movement. A tap leans a little; holding builds to a full
-    /// carve. With the lean keys released the surfer trims to hold the line they were on.
+    /// Turn key presses into body movement. A tap leans a little; holding builds slowly
+    /// at first, for fine steering, then to a full carve in under a second. With the lean keys
+    /// released the surfer trims to hold the line they were on.
     pub fn hands(&mut self, k: Keys, dt: f64) -> Controls {
         self.stale &= (k.lean != 0.0 || k.weight != 0.0 || k.crouch) && self.time < FIRST_TURN;
         let k = if self.stale { Keys::default() } else { k };
@@ -666,14 +777,15 @@ impl Surfer {
             self.held += k.lean.signum() * dt;
             self.loose = 0.0;
             // the line to hold afterwards: where this turn is carrying the board
-            let shift = k.lean.signum() * (0.10 + 0.25 * self.held.abs());
-            self.line = ((self.pos.y + 0.45 * self.vel.y) / crest - shift).clamp(0.22, 0.82);
-            k.lean.signum() * (0.28 + 2.4 * self.held.abs()).min(1.0)
+            let held = self.held.abs();
+            let shift = k.lean.signum() * (0.03 + 0.30 * held);
+            self.line = ((self.pos.y + 0.45 * self.vel.y) / crest - shift).clamp(0.22, HIGH_LINE);
+            k.lean.signum() * (0.14 + 0.25 * held + 2.4 * (held - 0.35).max(0.0)).min(1.0)
         } else {
             self.held = 0.0;
             self.loose += dt;
             if self.line.is_nan() {
-                self.line = (self.pos.y / crest).clamp(0.22, 0.82);
+                self.line = (self.pos.y / crest).clamp(0.22, HIGH_LINE);
             }
             let s = 2.6 / crest;
             let want = 0.30 + self.aim * ((self.aim - 0.12) / 0.10).clamp(0.0, 1.0) + 0.60 * s * (self.pos.y - self.line * crest) + 0.28 * s.sqrt() * self.vel.y;

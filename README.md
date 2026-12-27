@@ -1,24 +1,37 @@
-# Surfwave: a Pacific reef break driven by measured swell
+# Surfwave
 
-![Riding the biggest Waimea swell](whitewater_view.png)
+A surfing game where the waves are real: the swell comes from ocean buoys, the breaking waves are solved from the
+equations of water, and the board rides on the pressure that water puts on it.
 
-    buoy spectrum -> shoal + refract to reef edge -> individual waves -> solved breaking slices -> 3D peel -> board
+![Dropping in at Waimea Bay](docs/images/popup.jpg)
 
-Run (Rust 1.97.1 is pinned for this folder and installed by rustup on first use):
-
-    cd app && cargo run
-
-| Where | What |
+| | |
 |---|---|
-| `app/sim` | Spectrum, reef, wave library, board and rider physics, skeleton and animation blending, session. No engine dependency. |
-| `app/game` | Bevy 0.20: water, sky and spray shaders (WESL), surfer, surfboard, wake, island, cameras, controls. |
-| `app/data` | Wave library (`lib*`) and buoy spectra (`buoys.json`). |
-| `data/fetch_buoys.py` | Refreshes `buoys.json` with the last 45 days from NOAA NDBC. |
-| `solver/` | C++ potential-flow solver for overturning waves, and the script that bakes its output. |
-| `solver/panorama.cpp` | The far mountains: uplift and river erosion, then one lit picture of the horizon. |
-| `character/` | Blender: the surfer, his clothes, rig and animations. |
-| `scenery/plants.py` | Blender: palms, trees and scrub modelled leaf by leaf and photographed for the game. |
-| `godot/` | The original prototype, kept as the reference for the port. |
+| ![Down the line at Waimea](docs/images/waimea.jpg) | ![Inside the tube](docs/images/tube.jpg) |
+| ![Winter wetsuit in Thorlakshofn, Iceland](docs/images/iceland.jpg) | ![The village on Tutuila](docs/images/tutuila.jpg) |
+| ![The reef from above](docs/images/reef.jpg) | ![Choosing a surfer](docs/images/menu.jpg) |
+
+- **Measured swell.** Wave spectra from NOAA buoys in Hawaii and American Samoa, and from a wave model for Iceland.
+- **Solved waves.** A potential-flow solver overturns the wave, a Navier-Stokes solver takes over where the lip lands.
+- **A board that planes, carves and stalls.** Lift, drag, fins and rail, on live water that the board itself disturbs.
+- **Four coasts** with their own reefs, light and buildings, from jungle ridges to a lava point with a lighthouse.
+- **Two surfers**, animated by what is happening to them, wipe-outs included, and dressed for the water they are in.
+- **A wave lab** to shape your own swell and reef, then surf it.
+
+## Run it
+
+You need [Rust](https://rustup.rs) (the right version installs itself on first use) and a graphics card that Bevy
+supports. On a Mac also the Xcode command line tools.
+
+    git clone https://github.com/Razumihin/Surfwave.git
+    cd Surfwave/app
+    cargo run
+
+The first build takes several minutes. Everything the game needs is in the repository, some 300 MB. It has only been
+tried on macOS (Apple M4, about 60 frames a second); Linux and Windows should work but are untested.
+
+The start menu picks who surfs, the place and the swell, and offers the wave lab and a flight along the coast. Esc
+comes back to it from anywhere.
 
 ## Controls
 
@@ -34,89 +47,78 @@ surfer's own, so from a camera in front of them they look swapped.
 | Shift | duck dive | crouch; release in a turn to pump |
 
 Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. P watches the
-autopilot (any playing key takes over again), C camera, N next set wave, V fly over the scenery, 1-6 buoy data, 7-9 ideal swell,
-Tab pause, Esc quit.
+autopilot (any playing key takes over again), C camera, N next set wave, V fly over the scenery, 1-3 measured swell, 4-6 ideal swell,
+Tab pause, Esc menu.
 
-## Catching a wave
+## Wave lab
 
-Waves stand up first at the peak (`PEAK` in `reef.rs`) and peel away from it. Too early and the wave is not
-steep enough to slide down, too late and it throws you: a paddler has a window of about half a second. So
-going for a wave is one decision, and the surfer works out the rest: `Surf::go` rehearses different starting
-times and paddling strengths with the same physics as the ride and uses the one that ends best. Paddling can
-be up to four times as strong as a real surfer's when that is what it takes; the wave still has to pick the
-board up. A wave that cannot be made is let go by, and a surfer left alone holds their place in the lineup.
-`tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player.
+L opens sliders for the swell (height, period, direction, how clean the sets are), the wind chop, the peel and
+the speed of time, with the break in view. Drag them or use the arrow keys; L again surfs the result.
 
-## How the live water works
+- Peel reshapes the reef edge (`Reef::shape`): below about 70 % with the swell against the ride, the wall comes
+  down at once and there is nothing to ride. The surfer lets such waves go by.
+- Period sets spacing and how much the swell grows over the reef, not the shape of the breaking wave: that comes
+  from the solved library, which was made for one reef slope and waves up to 4.6 m.
+- Wind chop is only drawn; the board does not feel it.
 
-A full 3D particle simulation was measured first (`cargo run -p gpubench`): on an M4, 7 m3 of water at
-8 cm resolution takes a whole 60 fps frame, too little and too coarse to carry a board. Instead:
+## Places
 
-- `layer.rs`: free-surface waves on a 9 m x 9 m grid at 7 cm, solved by FFT so every ripple length has
-  its true speed. Tested against wave theory, Kelvin's wake angle and towing-tank drag of planing hulls.
-- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. The
-  board's weight presses on it; its slope pushes back as drag and side force, and bumps jolt the board.
-  Droplets are thrown by the rail, fly, and leave foam where they land.
+Each source of swell has the coast that lies behind it: shoreline, terrain, what grows and stands there, the far
+land, the light and the water. The places are drawn after the real ones, not measured from them.
 
-## How the surfer works
+| Place | Swell | Coast |
+|---|---|---|
+| Waimea Bay, Oahu | buoy 51201 | beach houses and forest under the Koolau and Waianae ranges |
+| Tutuila, American Samoa | buoy 51209 (Aunuu) | jungle ridges, a village with its church, Aunuu across the strait |
+| Thorlakshofn, Iceland | wave model | a long point of round boulders, harbour and town, snowy mountains round the bay |
+| Grindavik Lighthouse, Iceland | wave model | the lava point of Hopsnes with Mount Thorbjorn behind |
 
-- `surfer.rs`: planing lift and drag, fins and buried rail as lifting surfaces that can stall into a
-  slide, and a rider who steers by leaning. A lean only holds if a turn supports it.
-- `character/`: the surfer himself, sculpted, dressed, rigged and animated by scripts in Blender and exported
-  to `surfer.glb`. Its README tells how to rebuild him or edit the animations by hand.
-- `actions.rs` picks and blends those animations from what is happening: paddle stroke, sitting, diving,
-  standing up, lean, crouch, load. `body.rs` keeps them true to the physics: feet planted on the deck by IK,
-  body balanced against gravity plus acceleration, every joint following as a damped spring.
+No buoy off Iceland publishes spectra openly, so there the wind sea and two swells of a wave model are turned back
+into one. The swells are a snapshot; `python3 data/fetch_buoys.py` fetches the last 45 days.
 
-To reshape the reef change `edge_slope()` in `app/sim/src/reef.rs`; the shader follows automatically.
+## What is where
 
-Checks:
+| Where | What |
+|---|---|
+| `app/sim` | Spectrum, reef, wave library, board and rider physics, skeleton and animation blending, session. No engine dependency. |
+| `app/game` | Bevy 0.20: water, sky and spray shaders (WESL), surfer, surfboard, wake, coast, cameras, menu, controls. |
+| `app/data` | Wave libraries (`lib*`) and buoy spectra (`buoys.json`). |
+| `data/` | Fetches the buoy spectra. |
+| `solver/` | C++ solvers for the breaking waves, the script that bakes their output, and the painter of the far mountains. |
+| `people/` | Blender: the two surfers, their clothes, rig and animations. [README](people/README.md) |
+| `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game. |
+| `godot/` | The original prototype, kept as the reference for the port. |
+
+[How it works](docs/how-it-works.md) explains the water, the surfer, the reefs and the land, how to rebuild each part,
+and the known limits. Rebuilding needs macOS with Blender 4.5 as written; playing needs neither.
+
+## Tests
 
     cd app
     cargo test -p surfwave-sim -- --nocapture   # physics, including 36 rides recorded from Godot
     cargo run -- --shots <dir>                  # save staged scenes from every camera
+    cargo run -- --falls <dir>                  # come off the board in three ways, picture by picture
     cargo run -- --live <dir>                   # play normally for a minute, with pictures
-    cargo run -- --bench                        # frame times without vsync
+    cargo run -- --tour <dir>                   # stop along the flight over the scenery for pictures
+    cargo run -- --bench                        # frame times without vsync; --flight times the flight instead
 
-Rebuild the wave library (about four minutes; every step has to finish before the next):
+Add `--surfer man|woman` to any of them.
 
-    cd solver && mkdir -p lib
-    F="-O3 -ffast-math -fno-finite-math-only -std=c++17 -framework Accelerate"
-    clang++ breaker.cpp $F -o breaker && clang++ whitewater.cpp $F -o whitewater
-    for h in 0.34 0.40 0.46 0.53 0.61 0.70; do ./breaker $h 0.35 0.125 lib/h$h.bin; done
-    while read h k; do ./whitewater lib/h$h.bin $k 0.35 0.125 0.0145 190 lib/w$h.bin 6 > lib/w$h.log; done < starts.txt
-    python3 bake_lib.py ../app/data $(while read h k; do echo "$h=lib/h$h.bin,lib/w$h.bin,$k"; done < starts.txt)
 
-`starts.txt` holds the frame at which each wave is handed over, a few frames before its lip lands. The last
-argument of `whitewater` prints the lip position from both solvers over that overlap.
+## Data and credits
 
-## How the whitewater works
+| What | Source | Terms |
+|---|---|---|
+| Buoy spectra | [NOAA National Data Buoy Center](https://www.ndbc.noaa.gov) | public domain |
+| Swell off Iceland | [Open-Meteo](https://open-meteo.com) marine forecast, turned into spectra | CC BY 4.0 |
+| Icelandic waterlines | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, smoothed | ODbL |
+| Depths behind the Icelandic reef shapes | [EMODnet Bathymetry](https://emodnet.ec.europa.eu/en/bathymetry) | CC BY 4.0 |
+| Bodies, skin, eyes and hair of the surfers | [MakeHuman](https://static.makehumancommunity.org) | CC0, see [people/makehuman](people/makehuman/README.md) |
 
-- `solver/whitewater.cpp` takes the exact water state from the overturning solver just before the lip lands
-  and continues with a 2D free-surface Navier-Stokes solver (APIC particles, 9 cm cells on the 6 m reef):
-  impact, splash-up, tube collapse, bore. The two solvers agree on the lip to a few centimetres.
-- `bake_lib.py` turns that into the outline of the water, its speed, trapped air and droplet tracks.
-- The game replays it along the reef with a ragged edge. Droplets finer than the simulation are added on
-  top, driven by how fast the simulated splash is moving. The simulated speed shoves the board.
+The rest is made here: clothes, animations, coasts, waves and code. No picture or model shows a real person.
 
-## How the land works
+Not for navigation, and no guide to surfing these places: the reefs and their dangers here are invented.
 
-- The beach, bluff and houses are geometry built in `world.rs`. `shore()` there is the waterline, mirrored in
-  `water.wesl`; the reef pass opens into a bay.
-- Plants are cards showing pictures rendered in Cycles in the game's own sunlight from eight directions, so
-  45,000 trees cost two triangles each. The sun must not move: it is baked into them and into the horizon.
-- Mountains and their clouds are one picture on the sky dome, shifted a little as the camera moves. It is laid
-  out like Oahu's North Shore (Koolau range left, Kaala and Kaena Point right), not measured from it.
+## Licence
 
-Rebuild both (about two minutes, needs Blender; three plant jobs can run side by side):
-
-    cd solver && clang++ panorama.cpp -O3 -ffast-math -std=c++17 -lz -o panorama && ./panorama ../app/game/assets/horizon.png
-    cd .. && B=/Applications/Blender.app/Contents/MacOS/Blender
-    $B -b --factory-startup --python scenery/plants.py -- /tmp/plants
-    $B -b --factory-startup --python scenery/plants.py -- /tmp/plants join app/game/assets/plants.png
-
-Known limits: the reef is fictional and is turned to face each buoy's average swell. Waves over 4.6 m
-are capped to the largest shape in the library. Each spectral wave becomes a solitary wave of the same
-height, so period sets the timing but not the shape. The whitewater is
-solved in cross-section: its raggedness along the crest is added, not simulated.
-Slices do not exchange water along the crest and waves do not interact. The board stays on the surface (no airs). The live water covers 9 m around the board, does not change the big wave.
+[MIT](LICENSE) for the code and everything made here. The data above keeps its own terms.

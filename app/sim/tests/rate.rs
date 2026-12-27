@@ -7,7 +7,7 @@ fn frame_rate_does_not_matter() {
         let jobs: Vec<_> = [30.0, 60.0, 120.0, 200.0]
             .map(|fps| {
                 sc.spawn(move || {
-                    let mut s = Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), 7, 11);
+                    let mut s = Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), 13, 11);
                     let (mut t, mut up) = (0.0, 0.0);
                     while t < 100.0 {
                         s.frame(1.0 / fps, None);
@@ -31,7 +31,7 @@ fn frame_rate_does_not_matter() {
 /// Zero-length, tiny and very long frames, as at start-up, on a stall or when unpausing.
 #[test]
 fn odd_frames_do_no_harm() {
-    let mut s = Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), 7, 11);
+    let mut s = Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), 13, 11);
     for k in 0..4000 {
         s.frame([0.0, 1.0 / 60.0, 1e-9, 2e-5, 0.004, 3.0][k % 6], None);
         let b = &s.surfer;

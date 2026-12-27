@@ -1,8 +1,8 @@
 //! The running session: which waves are in the water, which one is being ridden.
 use crate::{
-    body::{Body, target},
+    body::{Body, PELVIS, figure, target},
     patch::Patch,
-    reef::{D, Reef, Wave},
+    reef::{D, Reef, Wave, of_station},
     spectrum::{Buoy, Spectrum},
     surfer::{Controls, End, Go, Keys, PADDLE_FROM, SIT_OUTSIDE, Stage, Surfer, TAKE_OFF_Z, TURN_FROM},
 };
@@ -21,11 +21,29 @@ const IDEAL: [(&str, f64, f64); 3] = [("Small", 1.2, 12.0), ("Solid", 1.8, 15.0)
 
 const UNTRIED: [[f64; HELPS.len()]; LEADS.len()] = [[f64::MIN; HELPS.len()]; LEADS.len()];
 
+/// A sea and reef made to order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Order {
+    /// Significant height (m) and peak period (s) of the swell in deep water, and its direction off
+    /// the way the reef faces (deg): positive runs with the ride and peels slower.
+    pub height: f64,
+    pub period: f64,
+    pub direction: f64,
+    /// 0 a jumble, 1 long clean sets.
+    pub sets: f64,
+    /// Height of the wind chop, m.
+    pub wind: f64,
+    /// See `Reef::shape`.
+    pub peel: f64,
+}
+
 pub struct Surf {
     pub reef: Reef,
     pub buoys: Vec<Buoy>,
     pub sea: Spectrum,
     pub title: String,
+    /// Which of `swells` is running, unless it is one made to order.
+    pub swell: Option<usize>,
     pub t: f64,
     pub waves: VecDeque<Wave>,
     /// The wave being ridden, or the one to go for next.
@@ -50,9 +68,14 @@ pub struct Surf {
     pub last: Option<End>,
     pub rides: u32,
     pub made: u32,
+    /// The present sea in the terms of `Order`; measured ones only roughly.
+    pub order: Order,
     /// Counts camera cuts: goes up whenever the scene jumps.
     pub cuts: u32,
 }
+
+/// How far above the board's origin the rider's own space lies.
+pub const RIDER_UP: f32 = 0.025;
 
 impl Surf {
     pub fn new(data: &Path, swell: usize, seed: u64) -> Self {
@@ -63,14 +86,28 @@ impl Surf {
         let surfer = Surfer::lineup(&reef, focus, 100.0, TAKE_OFF_Z, 0.0);
         let water = Patch::new(&reef, &surfer, 0.0);
         let board = surfer.board(&reef, 0.0);
-        let body = Body::new(target(&surfer, board.1).0);
-        let mut s = Surf { reef, buoys, sea, title: String::new(), t: 0.0, waves: VecDeque::new(), focus, surfer, body, going: false, station: (0.0, 0.0), passed: f64::MIN, plans: UNTRIED, turn: 0, board, water, since_end: 99.0, last: None, rides: 0, made: 0, cuts: 0 };
+        let who = figure(0);
+        let body = Body::new(who, target(who, &surfer, board.1).0);
+        let mut s = Surf { reef, buoys, sea, title: String::new(), swell: None, t: 0.0, waves: VecDeque::new(), focus, surfer, body, going: false, station: (0.0, 0.0), passed: f64::MIN, plans: UNTRIED, turn: 0, board, water, since_end: 99.0, last: None, rides: 0, made: 0, cuts: 0, order: Order { height: 1.0, period: 12.0, direction: 0.0, sets: 0.5, wind: 0.45, peel: 1.0 } };
         s.set_swell(swell, seed);
         s
     }
 
+    /// Send someone else out, in the same place and posture.
+    pub fn send(&mut self, who: usize) {
+        let who = figure(who);
+        self.body = Body::new(who, target(who, &self.surfer, self.board.1).0);
+    }
+
     pub fn swells(&self) -> usize {
         self.buoys.len() + IDEAL.len()
+    }
+    /// One of the swells in a few words.
+    pub fn describe(&self, k: usize) -> String {
+        match self.buoys.get(k) {
+            Some(b) => format!("{}: {:.1} m, {:.0} s", b.label, b.hs, b.tp),
+            None => IDEAL.get(k - self.buoys.len()).map_or(String::new(), |(name, hs, tp)| format!("{} ideal: {hs:.1} m, {tp:.0} s", name.to_lowercase())),
+        }
     }
     /// On the feet and still going.
     pub fn riding(&self) -> bool {
@@ -83,14 +120,43 @@ impl Surf {
     }
 
     pub fn set_swell(&mut self, k: usize, seed: u64) {
+        self.swell = Some(k);
+        self.order.peel = 1.0;
+        self.reef.shape(1.0);
         if let Some(b) = self.buoys.get(k) {
+            let off = (b.dir - b.faces + 180.0).rem_euclid(360.0) - 180.0;
+            self.order = Order { height: b.hs, period: b.tp, direction: off, sets: 0.5, wind: 0.45, peel: 1.0 };
             self.sea = Spectrum::buoy(D, b, seed);
-            self.title = format!("{}, {} (buoy {}, {}): {:.1} m, peak {:.0} s from {:03.0} deg", b.name, b.label, b.station, b.time, b.hs, b.tp, b.dir);
+            self.reef.turn_into(of_station(&b.station));
+            self.sea.lean_from(self.reef.kind.off);
+            let source = if b.station.starts_with(|c: char| c.is_ascii_digit()) { format!("buoy {}", b.station) } else { "wave model".into() };
+            self.title = format!("{}, {} ({source}, {}): {:.1} m, peak {:.0} s from {:03.0} deg", b.name, b.label, b.time, b.hs, b.tp, b.dir);
         } else {
             let (name, hs, tp) = IDEAL[k - self.buoys.len()];
             self.sea = Spectrum::ideal(D, hs, tp, 28.0, seed);
+            self.order = Order { height: hs, period: tp, direction: 28.0, sets: 0.5, wind: 0.45, peel: 1.0 };
             self.title = format!("{name} ideal groundswell: {hs:.1} m at {tp:.0} s");
         }
+        self.start();
+    }
+
+    /// Make the sea and reef to order. Wind changes at once; anything else starts a new swell.
+    pub fn set_order(&mut self, o: Order, seed: u64) {
+        let was = std::mem::replace(&mut self.order, o);
+        self.swell = None;
+        self.title = format!("Your own swell: {:.1} m at {:.0} s", o.height, o.period);
+        if was == (Order { wind: was.wind, ..o }) {
+            self.sea.set_wind(o.wind);
+            return;
+        }
+        if was.peel != o.peel {
+            self.reef.shape(o.peel);
+        }
+        self.sea = Spectrum::custom(D, o.height, o.period, o.direction, o.sets, o.wind, seed);
+        self.start();
+    }
+
+    fn start(&mut self) {
         self.waves.clear();
         self.last = None;
         self.t = 90.0;
@@ -178,7 +244,8 @@ impl Surf {
         self.surfer = Surfer::lineup(&self.reef, w, x, TAKE_OFF_Z, self.t);
         self.water = Patch::new(&self.reef, &self.surfer, self.t);
         self.board = self.surfer.board(&self.reef, self.t);
-        self.body = Body::new(target(&self.surfer, self.board.1).0);
+        let who = self.body.who;
+        self.body = Body::new(who, target(who, &self.surfer, self.board.1).0);
         self.since_end = 99.0;
         self.going = false;
         self.station = (x, TAKE_OFF_Z);
@@ -307,10 +374,16 @@ impl Surf {
         self.since_end += dt;
         self.t += dt;
         self.water.step(&self.reef, &mut self.surfer, self.t, dt);
+        if let Some(f) = self.surfer.fall.as_mut().filter(|f| f.age == 0.0) {
+            // from here the body moves on its own, starting exactly where it was
+            let (at, rot) = self.board;
+            let hips = at + rot * (self.body.pose[PELVIS].pos + glam::Vec3::Y * RIDER_UP);
+            (f.pos, f.rot) = (hips.as_dvec3(), (rot * self.body.let_go()).as_dquat());
+        }
         self.board = self.surfer.board(&self.reef, self.t);
         self.body.step(&self.surfer, self.board.1, dt as f32);
         // play out the fall or the glide over the shoulder, then paddle back out (off camera)
-        if self.surfer.end.is_some() && self.since_end > 3.5 {
+        if self.surfer.end.is_some() && self.since_end > if self.surfer.fall.is_some() { 4.4 } else { 3.5 } {
             self.t += 6.0;
             self.skip();
         }

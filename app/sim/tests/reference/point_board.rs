@@ -4,7 +4,7 @@
 //! against the water's own velocity from the solver.
 use surfwave_sim::{
     G,
-    reef::{RIDE_END, Reef, Wave},
+    reef::{CORAL, Reef, Wave},
 };
 use glam::DVec3;
 
@@ -139,7 +139,7 @@ impl Surfer {
         let s = next(best);
         self.idx = best;
         (self.pos.x, self.pos.y) = (s.x, s.y);
-        self.end = if self.pos.z > RIDE_END {
+        self.end = if self.pos.z > CORAL.ride_end {
             Some(End::Channel)
         } else if n.y < 0.12 {
             Some(End::Lip)

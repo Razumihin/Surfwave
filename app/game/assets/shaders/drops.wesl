@@ -1,5 +1,5 @@
 // Simulated droplets, one camera-facing quad each.
-import super::sky::HORIZON;
+import super::sky::haze;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -39,5 +39,5 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let r = length(in.corner);
     let lit = 0.86 + 0.16 * in.corner.y;
-    return vec4<f32>(mix(vec3<f32>(0.95, 0.98, 1.0) * lit, HORIZON, 0.10), in.alpha * smoothstep(1.0, 0.45, r));
+    return vec4<f32>(mix(vec3<f32>(0.95, 0.98, 1.0) * lit, haze(), 0.10), in.alpha * smoothstep(1.0, 0.45, r));
 }

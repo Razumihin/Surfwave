@@ -24,7 +24,7 @@ using CVec = std::vector<cd>;
 static const int N = 512;              // surface points (even)
 static const int M = 256;              // bed points (even)
 static const double L = 40.0;          // channel period
-static const double XTOE = 14.0;       // start of slope
+static const double XTOE = getenv("TOE") ? atof(getenv("TOE")) : 14.0; // start of slope: earlier for gentle ones, so that the whitewater has room
 double DTMAX = 0.02, CFL = 0.2;
 double H0 = 0.45, HR = 0.4, SLOPE = 1.0 / 12.0;
 
