@@ -39,6 +39,7 @@ struct Out {
     @location(4) foam_thin: vec2<f32>,
     @location(7) @interpolate(flat) own: u32, // 1 on the live water's own mesh
     @location(5) live: vec3<f32>,      // column, row on the live grid, also outside it; 1 where it applies
+    @location(10) tip: f32,            // 1 at the edge of the falling lip
     @location(9) form: vec3<f32>,      // normal of the big shapes alone
     @location(8) sea: vec4<f32>,       // share of the wind chop, 1 under a lip that is coming down, foam left behind by broken waves, steepness
 }
@@ -257,6 +258,7 @@ fn between(a: Out, b: Out, f: f32) -> Out {
     o.live = mix(a.live, b.live, f);
     o.sea = mix(a.sea, b.sea, f);
     o.form = mix(a.form, b.form, f);
+    o.tip = mix(a.tip, b.tip, f);
     return o;
 }
 // The sea without the live water: profile point i at z.
@@ -272,8 +274,21 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     let across = z1.p - z0.p;
     var n = normalize(cross(across, along));
     let flat = along.x / max(length(along), 1e-4);
+    let land = w.waves[0].x.y;
+    let breaks = step(land, w.waves[0].b.w);
+    let row = even_row(0u, z, edge(z));
+    // As the lip lands the points of the outline take new places within a few rows, and what is between
+    // two rows is straight: kinks along its edge. Average them over a short stretch of the crest.
+    let landing = breaks * smoothstep(land - 14.0, land - 6.0, row) * (1.0 - smoothstep(land + 12.0, land + 26.0, row));
+    if landing > 0.0 && spacing < 2.5 {
+        let q0 = surf(i, z - 0.4, spacing).p;
+        let q1 = surf(i, z + 0.4, spacing).p;
+        let r0 = surf(i, z - 0.2, spacing).p;
+        let r1 = surf(i, z + 0.2, spacing).p;
+        p = mix(p, vec3<f32>((p.xy * 2.0 + (r0.xy + r1.xy) * 1.5 + q0.xy + q1.xy) / 7.0, z), landing);
+    }
     // what is left of the tube once the lip is down is churned to foam as well
-    s.foam = max(s.foam, 0.9 * smoothstep(w.waves[0].x.y - 1.0, w.waves[0].x.y + 9.0, even_row(0u, z, edge(z))) * step(w.waves[0].x.y, w.waves[0].b.w) * (1.0 - smoothstep(0.3, 0.7, flat)));
+    s.foam = max(s.foam, 0.9 * smoothstep(land - 1.0, land + 9.0, row) * breaks * (1.0 - smoothstep(0.3, 0.7, flat)));
     // The splash is solved in cross-section, which draws every jet out along the crest into a wall.
     // Keep only what stands on the body of the splash; the spray carries the rest.
     let burst = smoothstep(0.35, 0.8, s.foam) * s.landed * smoothstep(-0.2, 0.2, flat);
@@ -312,7 +327,8 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     // the board does not feel the chop, so keep it low around the surfer
     let near = p.xz - vec2<f32>(w.p.x, w.r.z);
     calm *= 1.0 - 0.75 * exp(-dot(near, near) / 40.0);
-    let mesh = calm / (1.0 + max(spacing - 0.6, 0.0) * 0.8);
+    // and off the crest of a standing wave: its points are too far apart, which would kink the skyline
+    let mesh = calm / (1.0 + max(spacing - 0.6, 0.0) * 0.8) * (1.0 - 0.85 * smoothstep(0.14, 0.30, p.y / w.q.w));
     var h = 0.0;
     for (var k = 0u; k < 16u; k++) {
         let c = w.chop[k];
@@ -326,10 +342,11 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     let dir = along / max(length(along), 1e-4);
     // under an overhang the profile runs backwards, which swaps rising and falling
     let rise = dir.y * clamp(dir.x * 8.0, -1.0, 1.0);
-    // inside the tube only labels follow the curl, and they hold until the lip lands
+    // inside the tube only labels follow the curl, and they hold until the lip lands, but not at its tip,
+    // where water from far apart meets: they would draw it in fine stripes
     let hollow = (1.0 - s.landed) * (1.0 - smoothstep(0.3, 0.7, dir.x));
     let drift = vec4<f32>(s.vel * seam,
-                          max(label_trust(s0, s1, z0, z1), hollow) * s.solved * smoothstep(0.0, 12.0, inside),
+                          max(label_trust(s0, s1, z0, z1), hollow * (1.0 - smoothstep(2.0, 4.5, abs(s1.label - s0.label) / max(length(along), 1e-4)))) * s.solved * smoothstep(0.0, 12.0, inside),
                           smoothstep(0.12, 0.3, rise * seam));
     // broken water is lumpy at every scale: roughen it, moving with the foam
     let white = smoothstep(0.35, 0.9, s.foam) * seam;
@@ -346,6 +363,13 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     o.drift = drift;
     o.form = form;
     o.foam_thin = vec2<f32>(s.foam, smoothstep(0.18, 0.62, p.y / w.q.w));
+    // The tip of the lip reaches further than the outline on either side of it: how near it this is.
+    o.tip = 0.0;
+    let falling = breaks * smoothstep(w.q.x + 6.0, land - 6.0, row) * (1.0 - smoothstep(land - 1.0, land + 3.0, row));
+    if falling > 0.0 && spacing < 2.5 {
+        let ahead = surf(i, z, spacing).p.x - max(surf(i - 5, z, spacing).p.x, surf(i + 5, z, spacing).p.x);
+        o.tip = falling * smoothstep(-0.38, 0.30, ahead / w.waves[0].a.y);
+    }
     let throwing = smoothstep(w.q.x + 4.0, mix(w.q.x, w.waves[0].x.y, 0.6), even_row(0u, z, e)) * step(w.waves[0].x.y, w.waves[0].b.w);
     o.sea = vec4<f32>(calm, throwing * hollow, max(wake(0u, p.x, z, e), max(wake(1u, p.x, z, e), wake(3u, p.x, z, e))), 1.0 - smoothstep(0.45, 0.9, n.y));
     return o;
@@ -450,6 +474,12 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let trust = in.drift.z;
     let live = live_share(in.live.xy) * in.live.z;
     if w.sea.w > 0.0 && in.own == 0u && min(min(in.live.x, in.live.y), w.live.z - 1.0 - max(in.live.x, in.live.y)) > 1.0 { discard; }
+    // the edge of the lip is torn into fingers and drops
+    if in.tip > 0.02 && dist < 90.0 {
+        let q = vec2<f32>(in.uv.y * 0.9, in.world.y * 0.35 + time * 0.5);
+        let torn = 0.6 * textureSampleLevel(noise, samp, q * 0.55, 0.0).r + 0.4 * (1.0 - textureSampleLevel(noise, samp, q * 1.3, 0.0).g);
+        if in.tip * 1.25 > torn + 0.35 { discard; }
+    }
     let close = live > 0.0; // the finest foam is only drawn on the live water
     let left = max(in.sea.z, 0.0) * (0.30 + 1.0 * smoothstep(0.34, 0.68, 0.55 * tex(in.world.xz * vec2<f32>(0.013, 0.024)).r + 0.45 * tex(in.world.xz * vec2<f32>(0.047, 0.083)).r)); // lies in patches
     let thick = max(in.foam_thin.x, 0.46 * left);
