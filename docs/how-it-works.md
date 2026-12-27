@@ -88,6 +88,19 @@ The splash is chaotic, so another seed, compiler or machine gives another one; `
 - The game replays it along the reef with a ragged edge. Droplets finer than the simulation are added on
   top, driven by how fast the simulated splash is moving. The simulated speed shoves the board.
 
+## How the surface is drawn
+
+The mesh carries the shape of the waves; everything finer is worked out per pixel in `water.wesl`, where it cannot
+crawl or flash as the mesh moves. Detail that a mesh drops because it is too wide belongs there, not in the mesh.
+
+- The slopes of the wind chop (`chop_at`) are per pixel, so waves on a coarse mesh have them too. What is too fine for
+  a pixel is not dropped but counted as roughness: it blurs the mirrored sky, dims it toward the horizon and widens
+  the sun's glitter. Gusts roughen the water in passing patches.
+- Foam is lit by its lumps and by its heaps of bubbles, not by the facets of the mesh, which look like crumpled paper.
+- A broken wave leaves foam behind (`wake`): lace and milky water from where it first broke up to the bore, gone after
+  some 13 s. The next wave lifts it up its face. It is worked out from the waves' timing; nothing is stored.
+- Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
+
 ## How the land works
 
 Everything on land is modelled by scripts in `scenery/` and rendered in Blender; nothing is downloaded, so there

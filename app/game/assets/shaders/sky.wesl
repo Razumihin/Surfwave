@@ -16,7 +16,9 @@ fn sky(dir: vec3<f32>, time: f32, lod: f32, noise: texture_2d<f32>, samp: sample
           + textureSampleLevel(noise, samp, p * 2.7, lod + 1.0).r * 0.27
           + textureSampleLevel(noise, samp, p * 7.0, lod + 2.0).r * 0.13;
     let grey = overcast();
-    let m = smoothstep(0.52 - 0.22 * grey, 0.68 - 0.12 * grey, c) * smoothstep(0.01, 0.12, y);
+    // blurred clouds, as rough water mirrors them, have no edges
+    let soft = min(0.035 * lod, 0.16);
+    let m = smoothstep(0.52 - 0.22 * grey - soft, 0.68 - 0.12 * grey + soft, c) * smoothstep(0.01, 0.12, y);
     var cloud = mix(vec3<f32>(1.0, 0.98, 0.95), vec3<f32>(0.52, 0.59, 0.68), smoothstep(0.60, 0.82, c));
     cloud = mix(cloud, cloud * vec3<f32>(0.70, 0.74, 0.79), grey);
     col = mix(col, cloud, m * (0.85 + 0.08 * grey));

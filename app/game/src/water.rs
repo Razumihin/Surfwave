@@ -36,7 +36,7 @@ struct WaveInfo {
 }
 #[derive(Clone, Default, ShaderType, Debug)]
 struct WaterParams {
-    waves: [WaveInfo; 3],
+    waves: [WaveInfo; 4],
     chop: [Vec4; 16],
     p: Vec4,
     q: Vec4,
@@ -322,7 +322,7 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
         let pocket = reef.pocket_z(live[i], surf.t);
         let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 { 0.5 * (z + pocket) } else { z };
         m.params = WaterParams {
-            waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1))],
+            waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1)), at(i.checked_sub(2))],
             chop: surf.sea.chop.map(Vec4::from_array),
             p: vec4(surf.surfer.pos.x as f32, shift as f32, reef.tunit as f32, reef.dt as f32),
             q: vec4(reef.vert as f32, reef.n as f32, reef.rows as f32, D as f32),
