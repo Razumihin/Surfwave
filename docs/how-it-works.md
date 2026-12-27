@@ -99,6 +99,9 @@ crawl or flash as the mesh moves. Detail that a mesh drops because it is too wid
 - Foam is lit by its lumps and by its heaps of bubbles, not by the facets of the mesh, which look like crumpled paper.
 - A broken wave leaves foam behind (`wake`): lace and milky water from where it first broke up to the bore, gone after
   some 13 s. The next wave lifts it up its face. It is worked out from the waves' timing; nothing is stored.
+- The splash is solved in cross-section, so a jet would be drawn out along the crest into a wall. The mesh keeps only the
+  body of the splash and the foot of its jets (`burst` in `corner`); `spray.wesl` throws the rest up as bursts of drops
+  and wisps of mist. Thick foam is textured from three sides (`heaps_at`), or its steep faces would smear.
 - Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
 
 ## How the land works
