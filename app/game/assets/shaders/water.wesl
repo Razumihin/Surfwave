@@ -39,6 +39,7 @@ struct Out {
     @location(4) foam_thin: vec2<f32>,
     @location(7) @interpolate(flat) own: u32, // 1 on the live water's own mesh
     @location(5) live: vec3<f32>,      // column, row on the live grid, also outside it; 1 where it applies
+    @location(9) form: vec3<f32>,      // normal of the big shapes alone
     @location(8) sea: vec4<f32>,       // share of the wind chop, 1 under a lip that is coming down, foam left behind by broken waves, steepness
 }
 
@@ -67,6 +68,8 @@ fn live_at(c: vec2<f32>) -> vec2<f32> {
 // How far the sea reaches, m, and how far along the reef its waves keep bending: beyond, they run straight.
 const FAR: f32 = 25000.0;
 const BEND: f32 = 2600.0;
+// Waves break here first and peel away both ways (reef.rs).
+const PEAK: f32 = -82.0;
 
 fn edge(z: f32) -> f32 {
     let n = arrayLength(&reef) / 2u;
@@ -253,11 +256,12 @@ fn between(a: Out, b: Out, f: f32) -> Out {
     o.foam_thin = mix(a.foam_thin, b.foam_thin, f);
     o.live = mix(a.live, b.live, f);
     o.sea = mix(a.sea, b.sea, f);
+    o.form = mix(a.form, b.form, f);
     return o;
 }
 // The sea without the live water: profile point i at z.
 fn corner(i: i32, z: f32, spacing: f32) -> Out {
-    let s = surf(i, z, spacing);
+    var s = surf(i, z, spacing);
     var p = s.p;
     let s0 = surf(i - 1, z, spacing);
     let s1 = surf(i + 1, z, spacing);
@@ -267,6 +271,26 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     let z1 = surf(i, z + dz, spacing);
     let across = z1.p - z0.p;
     var n = normalize(cross(across, along));
+    let flat = along.x / max(length(along), 1e-4);
+    // what is left of the tube once the lip is down is churned to foam as well
+    s.foam = max(s.foam, 0.9 * smoothstep(w.waves[0].x.y - 1.0, w.waves[0].x.y + 9.0, even_row(0u, z, edge(z))) * step(w.waves[0].x.y, w.waves[0].b.w) * (1.0 - smoothstep(0.3, 0.7, flat)));
+    // The splash is solved in cross-section, which draws every jet out along the crest into a wall.
+    // Keep only what stands on the body of the splash; the spray carries the rest.
+    let burst = smoothstep(0.35, 0.8, s.foam) * s.landed * smoothstep(-0.2, 0.2, flat);
+    if burst > 0.0 && spacing < 2.5 {
+        let a0 = surf(i - 7, z, spacing).p;
+        let a1 = surf(i + 7, z, spacing).p;
+        let b0 = surf(i - 14, z, spacing).p;
+        let b1 = surf(i + 14, z, spacing).p;
+        let c0 = surf(i, z - 0.7, spacing).p;
+        let c1 = surf(i, z + 0.7, spacing).p;
+        let body = (p.y + a0.y + a1.y + b0.y + b1.y + c0.y + c1.y) / 7.0;
+        p.y += (body + 0.35 * tanh((p.y - body) / 0.35) - p.y) * burst;
+        p.x += ((a0.x + a1.x + c0.x + c1.x) / 4.0 - p.x) * 0.7 * burst; // slices that run early or late would fold it
+        let broad = normalize(cross(c1 - c0, a1 - a0 + b1 - b0));
+        n = normalize(mix(n, broad * sign(broad.y), 0.75 * burst));
+    }
+    let form = n;
 
     // share the sea with the neighbouring waves, overlapping so that no gap opens between the meshes
     let e = edge(z);
@@ -320,6 +344,7 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     o.tangent = normalize(t - n * dot(t, n));
     o.uv = vec2<f32>(s.label, z);
     o.drift = drift;
+    o.form = form;
     o.foam_thin = vec2<f32>(s.foam, smoothstep(0.18, 0.62, p.y / w.q.w));
     let throwing = smoothstep(w.q.x + 4.0, mix(w.q.x, w.waves[0].x.y, 0.6), even_row(0u, z, e)) * step(w.waves[0].x.y, w.waves[0].b.w);
     o.sea = vec4<f32>(calm, throwing * hollow, max(wake(0u, p.x, z, e), max(wake(1u, p.x, z, e), wake(3u, p.x, z, e))), 1.0 - smoothstep(0.45, 0.9, n.y));
@@ -389,14 +414,27 @@ fn chop_at(p: vec2<f32>, foot: f32) -> vec3<f32> {
     }
     return o;
 }
-// Height of the lumps that the mesh has on broken water (see corner), for light finer than the mesh.
-fn lump_height(f: Drift, label: f32, trust: f32, z: f32) -> f32 {
-    var o = 0.0;
-    if trust < 0.98 { o += (1.0 - trust) * mix(lumps(vec2<f32>(f.near, z)), lumps(vec2<f32>(f.far, z)), f.mix); }
-    if trust > 0.02 { o += trust * lumps(vec2<f32>(label, z)); }
+// Thick foam has steep sides facing every way, on which any one projection of a texture smears.
+// So it is laid on from three sides. Gives how far its heaps lean toward the light, and their height.
+fn heap(uv: vec2<f32>, light: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec2<f32> {
+    let k = vec3<f32>(0.24, 0.085, 0.55); // soft swelling, large and small cells
+    let a = textureSampleGrad(noise, samp, uv * k.x, dx * k.x, dy * k.x).r;
+    let b = textureSampleGrad(noise, samp, uv * k.y, dx * k.y, dy * k.y).g;
+    let c = textureSampleGrad(noise, samp, uv * k.z, dx * k.z, dy * k.z).g;
+    let far = uv + light * 0.22;
+    let a1 = textureSampleGrad(noise, samp, far * k.x, dx * k.x, dy * k.x).r;
+    let b1 = textureSampleGrad(noise, samp, far * k.y, dx * k.y, dy * k.y).g;
+    let c1 = textureSampleGrad(noise, samp, (uv + light * 0.035) * k.z, dx * k.z, dy * k.z).g;
+    return vec2<f32>((a - a1) * 1.5 + (b1 - b) * 1.1 + (c1 - c) * 0.7, a * 0.5 + (1.0 - b) * 0.35 + (1.0 - c) * 0.15);
+}
+fn heaps_at(p: vec3<f32>, side: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec2<f32> {
+    let l = sun_dir();
+    var o = vec2<f32>(0.0);
+    if side.x > 0.01 { o += side.x * heap(p.zy, l.zy, dx.zy, dy.zy); }
+    if side.y > 0.01 { o += side.y * heap(p.xz + 7.3, l.xz, dx.xz, dy.xz); }
+    if side.z > 0.01 { o += side.z * heap(p.xy + 3.1, l.xy, dx.xy, dy.xy); }
     return o;
 }
-fn moved(f: Drift, by: f32) -> Drift { return Drift(f.near + by, f.far + by, f.mix); }
 
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
@@ -418,6 +456,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let calm = clamp(in.sea.x, 0.0, 1.0); // at the rim of a triangle it can come out just past its ends
     let lip = clamp(in.sea.y, 0.0, 1.0);
     let foamy = close || thick > 0.01 || h < 3.0; // or by the shore
+    let px = dpdx(in.world);
+    let py = dpdy(in.world);
     let foot = max(length(dpdx(in.world.xz)), length(dpdy(in.world.xz)));
     sunward = normalize(vec2<f32>(dot(sun_dir(), T), dot(sun_dir(), B)) + vec2<f32>(1e-4, 0.0));
     ripple_near = 1.0 - smoothstep(8.0, 34.0, dist);
@@ -503,7 +543,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     R.y = max(sqrt(R.y * R.y + 0.6 * rough * rough), 0.015);
     var mirror = sky(normalize(R), time, 1.5 + 14.0 * rough, noise, samp);
     // under the lip only the open end of the tube is bright
-    mirror = mix(mirror, body * 1.1, lip * (1.0 - smoothstep(0.45, 0.85, abs(R.z))));
+    mirror = mix(mirror, body * 1.1, lip * (1.0 - smoothstep(0.45, 0.85, R.z * sign(in.world.z - PEAK))));
     mirror = mix(body * 0.9, mirror, up);
     // Fresnel over rough water after Bruneton et al. 2010
     let fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0 * exp(-2.69 * rough)) / (1.0 + 22.7 * pow(rough, 1.5));
@@ -516,22 +556,24 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     // the heaps of bubbles on them. The hollows between lie in their own shade.
     if foam > 0.003 {
         let deep_foam = smoothstep(0.45, 0.95, in.foam_thin.x);
-        var fn_ = n;
-        var hollow = 0.0;
-        if deep_foam > 0.0 && dist < 220.0 {
-            let step_ = 0.16 + dist * 0.004;
-            let z = in.uv.y;
-            let here = lump_height(f, in.uv.x, trust, z);
-            let gx = lump_height(moved(f, step_), in.uv.x + step_, trust, z) - here;
-            let gz = lump_height(f, in.uv.x, trust, z + step_) - here;
-            fn_ = normalize(n - (T * gx + B * gz) / step_ * 0.55 * deep_foam);
-            hollow = deep_foam * (1.0 - smoothstep(-0.45, 0.25, here));
+        var solid = vec2<f32>(0.0, 0.5);
+        if deep_foam > 0.0 && dist < 260.0 {
+            var side = pow(abs(normalize(in.form)), vec3<f32>(3.0));
+            side /= side.x + side.y + side.z;
+            // it drifts with the water for a moment at a time, as in `drifting`
+            let turn = fract(time / TURN);
+            let go = vec3<f32>(in.drift.xy, 0.0) * TURN;
+            let late = abs(2.0 * turn - 1.0);
+            solid = mix(heaps_at(in.world - go * (turn - 0.5), side, px, py), heaps_at(in.world - go * (fract(turn + 0.5) - 0.5), side, px, py), late)
+                  * vec2<f32>(1.0 / sqrt(late * late + (1.0 - late) * (1.0 - late)), 1.0); // two copies together are flatter than one
         }
-        fn_ = normalize(fn_ - (T * (r1.x + r2.x) + B * (r1.y + r2.y)) * 0.22);
-        let relief = pa.relief + pb.relief + pc.relief;
-        let heaps = mix(0.78 + 0.32 * smoothstep(0.25, 0.8, ns), 1.08 - 0.40 * smoothstep(0.30, 0.80, ns), deep_foam);
+        let hollow = deep_foam * (1.0 - smoothstep(0.34, 0.56, solid.y));
+        let fn_ = normalize(n - (T * (r1.x + r2.x) + B * (r1.y + r2.y)) * 0.22 * (1.0 - 0.6 * deep_foam));
+        let relief = mix(pa.relief + pb.relief + pc.relief, 1.35 * solid.x, deep_foam);
+        let heaps = mix(0.78 + 0.32 * smoothstep(0.25, 0.8, ns), 0.72 + 0.42 * smoothstep(0.34, 0.66, solid.y), deep_foam);
         let sunny = clamp((dot(fn_, sun_dir()) + 0.25) / 1.25 + 1.1 * relief, 0.0, 1.2);
-        let sun = max(sunny, 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast()); // jets are thin: light comes through
+        // light scatters about inside thick foam, and comes through where it is thin
+        let sun = max(mix(sunny, 0.62, 0.35 * deep_foam), 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast());
         let shade = mix(haze(), vec3<f32>(0.62, 0.70, 0.76), 0.55) * (0.80 + 0.20 * fn_.y);
         let white = 0.94 * (shade * 0.72 * heaps * (1.0 - 0.38 * hollow) + SUN_COLOR * 0.66 * sun * (1.0 - 0.25 * hollow));
         // under the lip foam gets its light through green water

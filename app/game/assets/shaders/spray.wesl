@@ -19,6 +19,7 @@ struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) corner: vec2<f32>,
     @location(1) alpha: f32,
+    @location(2) @interpolate(flat) seed: vec3<f32>, // two random numbers, 1 for mist
 }
 // PCG on integers: float hashes run out of digits with this many droplets
 fn hash(p: vec3<f32>) -> vec3<f32> {
@@ -79,15 +80,17 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     let b = point(u32(seg), u32(f) + 1u, k);
     let d = mix(a, b, fract(f));
     let scale = s.p.z * s.a.y;
-    let puff = step(0.88, g.z); // some are fine mist
-    let size = mix(0.020 + 0.030 * h.y * h.y, 0.22 + 0.30 * h.y, puff) * sqrt(s.a.y);
+    let puff = step(0.84, g.z); // some are fine mist, the rest little bursts of drops
+    let size = mix(0.07 + 0.17 * h.y * h.y, 0.30 + 0.60 * h.y, puff) * sqrt(s.a.y);
     var p = vec3<f32>((d.x - s.b.y) * scale + s.b.y * s.p.z + e, d.y * scale, z);
     p += (hash(vec3<f32>(v.x, floor(turn) % 997.0, 2.0)) - 0.5) * vec3<f32>(0.45, 0.30, 0.0);
     // Drops too fine for the simulation are thrown off its splashes: each hops up and over from
     // its source, higher where the water is moving fast and soon after the impact.
     let hop = fract(row / 9.0 + g.z * 7.0);
     let force = min(length(vec2<f32>(b.x - a.x, b.y - a.y)) * scale / beat, 14.0) / 9.0 * (0.35 + exp(-t / 28.0));
-    let loft = force * (0.25 + 1.7 * g.x * g.x) * s.a.y;
+    // one in three goes up with a jet: the surface shows only the foot of those (corner in water.wesl)
+    let jet = 1.0 + 0.7 * step(0.67, h.x * 7.0 - floor(h.x * 7.0)) * exp(-t / 40.0);
+    let loft = force * (0.25 + 1.7 * g.x * g.x) * jet * s.a.y;
     p += vec3<f32>(hop * loft * 0.8, 4.0 * hop * (1.0 - hop) * loft, (g.y - 0.5) * hop * loft);
     let vel = vec3<f32>(b.x - a.x, b.y - a.y, 0.0) * scale / beat;
     let eye = normalize(view.world_position.xyz - p);
@@ -95,13 +98,42 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     let speed = length(across);
     let up = select(vec3<f32>(0.0, 1.0, 0.0), across / max(speed, 0.001), speed > 0.3);
     let right = normalize(cross(up, eye));
-    p += right * v.y * size + up * v.z * (size + speed * 0.006 * (1.0 - puff));
+    p += right * v.y * size + up * v.z * (size + speed * 0.010 * (1.0 - puff));
+    o.seed = vec3<f32>(g.xy * 97.0, puff);
     o.clip = position_world_to_clip(p);
-    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.075, puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
+    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.17, puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
     return o;
+}
+fn hash2(p: vec2<f32>) -> vec3<f32> {
+    var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return fract((q.xxy + q.yzz) * q.zyx);
+}
+fn soft(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - i);
+    return mix(mix(hash2(i).x, hash2(i + vec2<f32>(1.0, 0.0)).x, f.x), mix(hash2(i + vec2<f32>(0.0, 1.0)).x, hash2(i + vec2<f32>(1.0, 1.0)).x, f.x), f.y);
 }
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
-    let lit = 0.92 + 0.10 * in.corner.y;
-    return vec4<f32>(mix(vec3<f32>(0.96, 0.98, 1.0) * lit, haze(), 0.08), in.alpha * smoothstep(1.0, 0.3, length(in.corner)));
+    let round = smoothstep(1.0, 0.3, length(in.corner));
+    let at = in.corner * 2.0 + in.seed.xy; // four drops each way
+    let wide = max(fwidth(in.corner.x), fwidth(in.corner.y)) * 2.0;
+    var cover = 0.0;
+    if in.seed.z > 0.5 {
+        // mist hangs in wisps
+        let q = in.corner * 1.7 + in.seed.xy;
+        cover = round * smoothstep(0.25, 0.85, 0.65 * soft(q) + 0.35 * soft(q * 2.7));
+    } else {
+        // a drop in every cell, of all sizes, most of them small
+        let cell = floor(at);
+        let r = hash2(cell);
+        let big = 0.07 + 0.15 * r.z * r.z * r.z;
+        let d = length(at - cell - 0.5 - (r.xy - 0.5) * (1.0 - 2.0 * big));
+        let drop = 1.0 - smoothstep(big - 0.5 * wide, big + 0.5 * wide + 0.03, d);
+        // from far off the drops run together
+        cover = round * mix(drop, 0.26, smoothstep(0.35, 0.9, wide));
+    }
+    let lit = 0.94 + 0.10 * in.corner.y;
+    return vec4<f32>(mix(vec3<f32>(0.96, 0.98, 1.0) * lit, haze(), 0.08), in.alpha * cover);
 }
