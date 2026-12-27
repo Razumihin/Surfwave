@@ -171,6 +171,8 @@ pub struct Reef {
     pub a: Vec<[f32; 4]>,
     pub b: Vec<[f32; 2]>,
     pub crest: Vec<f32>,
+    /// `steady_crest`, for the renderer.
+    pub steady: Vec<f32>,
     /// Droplets thrown up by the break: packed x, y, visibility per (layer, segment,
     /// row, track). Each segment has its own droplets and one more row than it covers.
     pub tracks: Vec<u32>,
@@ -261,6 +263,7 @@ impl Reef {
             a: read(&dir.join("lib_a.bin")),
             b: read(&dir.join("lib_b.bin")),
             crest: read(&dir.join("lib_c.bin")),
+            steady: vec![],
             tracks: read(&dir.join("lib_t.bin")),
             track_count: m.tracks,
             segments: m.segments,
@@ -270,6 +273,7 @@ impl Reef {
             tunit: (D / G).sqrt(),
             vunit: (D * G).sqrt(),
         };
+        r.steady = r.steady_crest();
         r.shape(1.0);
         assert_eq!(r.a.len(), r.n * r.rows * r.layers.len(), "wave library size");
         r
@@ -331,12 +335,22 @@ impl Reef {
     pub fn delay(&self, w: &Wave, z: f64) -> f64 {
         self.edge(z) / w.c0 + w.p * z
     }
+    fn even_row(&self, w: &Wave, z: f64, t: f64) -> f64 {
+        self.vert + (t - w.t - self.delay(w, z)) / (self.tunit * w.s.sqrt() * self.dt)
+    }
+    /// Row of the broken water at station z; `torn` tells where that is.
     pub fn row_at(&self, w: &Wave, z: f64, t: f64) -> f64 {
-        let row = self.vert + (t - w.t - self.delay(w, z)) / (self.tunit * w.s.sqrt() * self.dt);
+        let row = self.even_row(w, z, t);
         // broken water is ragged along the crest: stations run a little early or late
         let land = self.layers[w.layer].land;
         let rag = 2.6 * (z * 1.9).sin() + 1.6 * (z * 4.3 + 1.0).sin() + 2.2 * (z * 0.83 + 2.0).sin();
         row + rag * smoothstep(land, land + 24.0, row)
+    }
+    /// Share of the ragged row in water with this much foam on it, in either row: only what foam
+    /// covers is ragged. On clean water, as on the back of the crest, raggedness shows as ripples
+    /// racing along the reef.
+    fn torn(foam: f32) -> f32 {
+        smoothstep(0.3, 0.65, foam as f64) as f32
     }
     /// Seconds between the front going vertical and the lip landing.
     pub fn lip_time(&self, w: &Wave) -> f64 {
@@ -362,7 +376,19 @@ impl Reef {
 
     /// Surface point `i` (fractional index along the profile) of wave `w` at station `z`.
     pub fn profile(&self, w: &Wave, i: f64, z: f64, t: f64) -> Point {
-        let row = self.row_at(w, z, t);
+        let (even, row) = (self.even_row(w, z, t), self.row_at(w, z, t));
+        let (p, here) = self.sample(w, i, z, even);
+        if even == row {
+            return p;
+        }
+        let (q, there) = self.sample(w, i, z, row);
+        let k = Self::torn(here.max(there)) as f64;
+        let mix = |a: f64, b: f64| a + (b - a) * k;
+        Point { x: mix(p.x, q.x), y: mix(p.y, q.y), u: mix(p.u, q.u), v: mix(p.v, q.v) }
+    }
+
+    /// Point `i` in one row of the library, and the foam on it.
+    fn sample(&self, w: &Wave, i: f64, z: f64, row: f64) -> (Point, f32) {
         let r = row.clamp(0.0, w.row_max);
         let i = i.clamp(0.0, self.n as f64 - 1.001);
         let (i0, r0) = (i as usize, r as usize);
@@ -375,22 +401,37 @@ impl Reef {
             near + (far - near) * fr
         });
         let v = self.vunit * w.s.sqrt() * w.y;
-        Point { x: self.wx(w, q[0], row, r) + self.edge(z), y: q[1] * D * w.s * w.y, u: q[2] * v, v: q[3] * v }
+        let f = |k: usize| self.b[k][1] + (self.b[k + 1][1] - self.b[k][1]) * fi as f32;
+        let foam = f(k) + (f(k + self.n) - f(k)) * fr as f32;
+        (Point { x: self.wx(w, q[0], row, r) + self.edge(z), y: q[1] * D * w.s * w.y, u: q[2] * v, v: q[3] * v }, foam)
     }
 
     /// Fast access to the table points of one slice: call the result with an index.
     pub fn slice(&self, w: &Wave, z: f64, t: f64) -> impl Fn(usize) -> [f32; 4] {
-        let row = self.row_at(w, z, t);
-        let r = row.clamp(0.0, w.row_max);
-        let (r0, fr) = (r as usize, r.fract() as f32);
-        let k = (w.layer * self.rows + r0) * self.n;
-        let (now, next) = (&self.a[k..k + self.n], &self.a[k + self.n..k + 2 * self.n]);
+        let (even, row) = (self.even_row(w, z, t), self.row_at(w, z, t));
         let scale = (D * w.s) as f32;
-        let shift = (self.wx(w, 0.0, row, r) + self.edge(z)) as f32;
         let (high, v) = (scale * w.y as f32, (self.vunit * w.s.sqrt() * w.y) as f32);
+        let read = |row: f64| {
+            let r = row.clamp(0.0, w.row_max);
+            let (r0, fr) = (r as usize, r.fract() as f32);
+            let k = (w.layer * self.rows + r0) * self.n;
+            let (now, next) = (&self.a[k..k + self.n], &self.a[k + self.n..k + 2 * self.n]);
+            let (foam, later) = (&self.b[k..k + self.n], &self.b[k + self.n..k + 2 * self.n]);
+            let shift = (self.wx(w, 0.0, row, r) + self.edge(z)) as f32;
+            move |i: usize| {
+                let q: [f32; 4] = std::array::from_fn(|c| now[i][c] + (next[i][c] - now[i][c]) * fr);
+                (foam[i][1] + (later[i][1] - foam[i][1]) * fr, [q[0] * scale + shift, q[1] * high, q[2] * v, q[3] * v])
+            }
+        };
+        let (whole, ragged) = (read(even), read(row));
         move |i| {
-            let q: [f32; 4] = std::array::from_fn(|c| now[i][c] + (next[i][c] - now[i][c]) * fr);
-            [q[0] * scale + shift, q[1] * high, q[2] * v, q[3] * v]
+            let (here, p) = whole(i);
+            if even == row {
+                return p;
+            }
+            let (there, q) = ragged(i);
+            let k = Self::torn(here.max(there));
+            std::array::from_fn(|c| p[c] + (q[c] - p[c]) * k)
         }
     }
 
@@ -426,6 +467,25 @@ impl Reef {
         let k = w.layer * self.rows + r as usize;
         let (a, b) = (self.crest[k] as f64, self.crest[k + 1] as f64);
         self.wx(w, a + (b - a) * r.fract(), row, r) + self.edge(z)
+    }
+
+    /// `crest` for drawing: where neighbouring waves share out the sea between them. In broken water
+    /// the highest splash is now here, now 10 m further on; this follows the bore steadily instead.
+    fn steady_crest(&self) -> Vec<f32> {
+        const REACH: usize = 30; // rows
+        let mut out = self.crest.clone();
+        for (l, c) in self.layers.iter().zip(out.chunks_exact_mut(self.rows)) {
+            // what is left after its average advance hardly changes, so it can be averaged up to the end
+            let run = |r: usize| (l.c * self.dt * r as f64) as f32;
+            let mut rest: Vec<f32> = c.iter().enumerate().map(|(r, x)| x - run(r)).collect();
+            for _ in 0..2 {
+                rest = (0..self.rows).map(|r| &rest[r.saturating_sub(REACH)..(r + REACH + 1).min(self.rows)]).map(|w| w.iter().sum::<f32>() / w.len() as f32).collect();
+            }
+            for (r, x) in c.iter_mut().enumerate() {
+                *x += (rest[r] + run(r) - *x) * smoothstep(l.land - 10.0, l.land + 18.0, r as f64) as f32;
+            }
+        }
+        out
     }
 
     /// Profile index of the topmost water surface at (x, z).

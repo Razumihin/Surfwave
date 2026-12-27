@@ -1,5 +1,5 @@
 // The sea. One mesh per wave; neighbouring waves share a seam halfway between their crests.
-// surf() mirrors Reef::profile in the sim crate.
+// surf() mirrors Reef::profile in the sim crate, but for raggedness finer than the mesh.
 import super::sky::{sky, sun_dir, SUN_COLOR, haze};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -16,7 +16,7 @@ struct Water {
     q: vec4<f32>,                // row of "vertical", points per row, rows, D
     r: vec4<f32>,                // reef z0, reef dz, surfer z, session time
     live: vec4<f32>,             // live water: z of row 0, cell size, cells per side (0 = off), arc stride
-    sea: vec4<f32>,              // share of coral on the lagoon floor, reach of the sea shoreward, 1 for cold green water over dark rock
+    sea: vec4<f32>,              // share of coral on the lagoon floor, reach of the sea shoreward, 1 for cold green water over dark rock, 1 when the live water has a mesh of its own
     bed: vec4<f32>,              // where the reef's slope starts and how long it is, in depths; slope further out
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> w: Water;
@@ -37,15 +37,21 @@ struct Out {
     @location(3) uv: vec2<f32>,        // metres: where this water came from
     @location(6) drift: vec4<f32>,     // water velocity across the wave and up, trust in uv, 1 where the surface rises shoreward
     @location(4) foam_thin: vec2<f32>,
-    @location(5) live: vec3<f32>,      // column, row on the live grid; 1 where it applies
+    @location(7) @interpolate(flat) own: u32, // 1 on the live water's own mesh
+    @location(5) live: vec3<f32>,      // column, row on the live grid, also outside it; 1 where it applies
 }
 
-// Column of profile point i on live row r, or -1.
+// Column of profile point i on live row r; far below 0 or far above the last where it has none.
 fn arc_at(r: i32, i: i32) -> f32 {
     let stride = i32(w.live.w);
     let k = i - i32(arc[r * stride]);
-    if k < 0 || k >= stride - 1 { return -1.0; }
+    if k < 0 { return -1000.0; }
+    if k >= stride - 1 { return 1000.0; }
     return arc[r * stride + 1 + k];
+}
+// Share of the live water at (column, row): all of it but near the border, none outside.
+fn live_share(c: vec2<f32>) -> f32 {
+    return smoothstep(0.0, 8.0, min(min(c.x, c.y), w.live.z - 1.0 - max(c.x, c.y)));
 }
 // Height and foam of the live water, smoothly interpolated.
 fn live_at(c: vec2<f32>) -> vec2<f32> {
@@ -72,27 +78,55 @@ fn to_x(k: u32, x: f32, row: f32, r: f32) -> f32 {
     let speed = select(v.b.y, v.b.x, row < r);
     return (x - v.x.x) * w.q.w * v.a.y + v.x.x * w.q.w + (row - r) * w.p.w * w.p.z * sqrt(v.a.y) * speed;
 }
-fn row_of(k: u32, z_in: f32, e: f32) -> f32 {
+fn even_row(k: u32, z: f32, e: f32) -> f32 {
+    let v = w.waves[k];
+    return w.q.x + (-v.a.z - e / v.b.x - v.a.w * clamp(z, -BEND, BEND)) / (w.p.z * sqrt(v.a.y) * w.p.w);
+}
+// 1 where a mesh with this spacing along the reef can carry a wave of wavenumber k, 0 where it would
+// only catch it here and there: as a false, longer zigzag, which crawls when the mesh moves.
+fn carried(k: f32, spacing: f32) -> f32 {
+    return 1.0 - smoothstep(1.2, 2.5, k * spacing);
+}
+fn row_of(k: u32, z_in: f32, e: f32, spacing: f32) -> f32 {
     let z = clamp(z_in, -BEND, BEND);
     let v = w.waves[k];
-    let row = w.q.x + (-v.a.z - e / v.b.x - v.a.w * z) / (w.p.z * sqrt(v.a.y) * w.p.w);
-    // broken water is ragged along the crest (as Reef::row_at)
-    let rag = 2.6 * sin(z * 1.9) + 1.6 * sin(z * 4.3 + 1.0) + 2.2 * sin(z * 0.83 + 2.0);
+    let row = even_row(k, z, e);
+    // broken water is ragged along the crest (as Reef::row_at), as finely as the mesh allows
+    let rag = 2.6 * sin(z * 1.9) * carried(1.9, spacing) + 1.6 * sin(z * 4.3 + 1.0) * carried(4.3, spacing)
+            + 2.2 * sin(z * 0.83 + 2.0) * carried(0.83, spacing);
     return row + rag * smoothstep(v.x.y, v.x.y + 24.0, row);
 }
+// Steady (Reef::steady) and not ragged: any jerk here shakes the seam between two waves,
+// and shows as ripples racing along the reef.
 fn crest_x(k: u32, z: f32, e: f32) -> f32 {
-    let row = row_of(k, z, e);
+    let row = even_row(k, z, e);
     let r = clamp(row, 0.0, w.waves[k].b.w);
     let i = u32(w.waves[k].a.x) * u32(w.q.z) + u32(r);
     return to_x(k, mix(crest[i], crest[i + 1u], fract(r)), row, r) + e;
 }
 
-struct Surf { p: vec3<f32>, label: f32, foam: f32, vel: vec2<f32>, solved: f32, landed: f32 }
-fn surf(i_in: i32, z: f32) -> Surf {
+struct Surf { p: vec3<f32>, label: f32, foam: f32, vel: vec2<f32>, solved: f32, landed: f32, white: f32 /* foam as in the library */ }
+// Only water under foam is ragged (Reef::torn); clean water is drawn from the even row.
+fn surf(i: i32, z: f32, spacing: f32) -> Surf {
+    let e = edge(z);
+    let even = even_row(0u, z, e);
+    let row = row_of(0u, z, e, spacing);
+    var a = surf_at(i, z, e, even);
+    if row == even { return a; }
+    let b = surf_at(i, z, e, row);
+    let k = smoothstep(0.3, 0.65, max(a.white, b.white));
+    if k == 0.0 { return a; }
+    a.p = mix(a.p, b.p, k);
+    a.label = mix(a.label, b.label, k);
+    a.foam = mix(a.foam, b.foam, k);
+    a.vel = mix(a.vel, b.vel, k);
+    a.solved = mix(a.solved, b.solved, k);
+    a.landed = mix(a.landed, b.landed, k);
+    return a;
+}
+fn surf_at(i_in: i32, z: f32, e: f32, row: f32) -> Surf {
     let n = i32(w.q.y);
     let i = clamp(i_in, 0, n - 1);
-    let e = edge(z);
-    let row = row_of(0u, z, e);
     let r = clamp(row, 0.0, w.waves[0].b.w);
     let k = (u32(w.waves[0].a.x) * u32(w.q.z) + u32(r)) * u32(n) + u32(i);
     let q = mix(points[k], points[k + u32(n)], fract(r));
@@ -104,6 +138,7 @@ fn surf(i_in: i32, z: f32) -> Surf {
     if i == 0 { far = -FAR; }
     if i == n - 1 { far = w.sea.y; }
     var o: Surf;
+    o.white = x.y;
     o.p = vec3<f32>(to_x(0u, p.x, row, r) + e + far, p.y * w.q.w * w.waves[0].a.y * w.waves[0].b.z * die, z);
     o.label = to_x(0u, x.x, row, r) + e + far;
     o.foam = x.y * die * step(w.q.x, w.waves[0].b.w);
@@ -150,17 +185,69 @@ fn label_trust(a: Surf, b: Surf, c: Surf, d: Surf) -> f32 {
 
 @vertex
 fn vertex(@location(0) v: vec3<f32>) -> Out {
-    let i = i32(v.x + 0.5);
-    let z = v.z + w.p.y;
-    let spacing = v.y; // along-crest mesh spacing here
-    let s = surf(i, z);
+    var o: Out;
+    var wide = 0.0; // columns of the live grid to the next corner
+    if v.y > 0.0 {
+        let i = i32(v.x + 0.5);
+        let z = v.z + w.p.y;
+        o = corner(i, z, v.y); // y: along-crest mesh spacing here
+        if w.live.z > 0.0 {
+            // corners outside the grid get true coordinates too: triangles reach across its border
+            let row = (z - w.live.x) / w.live.y;
+            let f = clamp(row, 0.0, w.live.z - 1.001);
+            let r = i32(f);
+            let a = arc_at(r, i);
+            let b = arc_at(r + 1, i);
+            let none = max(abs(a), abs(b));
+            o.live = vec3<f32>(select(mix(a, b, fract(f)), none * sign(a + b), none > 900.0), row, o.live.z);
+            wide = max(abs(arc_at(r, i + 1) - a), abs(a - arc_at(r, i - 1)));
+        }
+    } else {
+        // the live water's own mesh, column and row: laid on the straight edges of the wide one
+        let r = i32(v.z + 0.5);
+        let base = r * i32(w.live.w);
+        var lo = 0;
+        var hi = i32(w.live.w) - 2;
+        while hi - lo > 1 {
+            let m = (lo + hi) / 2;
+            if arc[base + 1 + m] <= v.x { lo = m; } else { hi = m; }
+        }
+        let a = arc[base + 1 + lo];
+        let b = arc[base + 1 + hi];
+        let z = w.live.x + v.z * w.live.y;
+        let i = i32(arc[base]) + lo;
+        o = between(corner(i, z, 0.14), corner(i + 1, z, 0.14), clamp((v.x - a) / max(b - a, 1e-4), 0.0, 1.0));
+        o.live = vec3<f32>(v.x, v.z, o.live.z);
+        o.own = 1u;
+    }
+    if w.live.z > 0.0 {
+        // a wide mesh would catch only a bit of the board's dent here and there, as spikes
+        o.world += o.normal * live_at(o.live.xy).x * live_share(o.live.xy) * o.live.z * (1.0 - smoothstep(3.0, 7.0, wide));
+    }
+    o.clip = position_world_to_clip(o.world);
+    return o;
+}
+fn between(a: Out, b: Out, f: f32) -> Out {
+    var o = a;
+    o.world = mix(a.world, b.world, f);
+    o.normal = normalize(mix(a.normal, b.normal, f));
+    o.tangent = normalize(mix(a.tangent, b.tangent, f));
+    o.uv = mix(a.uv, b.uv, f);
+    o.drift = mix(a.drift, b.drift, f);
+    o.foam_thin = mix(a.foam_thin, b.foam_thin, f);
+    o.live = mix(a.live, b.live, f);
+    return o;
+}
+// The sea without the live water: profile point i at z.
+fn corner(i: i32, z: f32, spacing: f32) -> Out {
+    let s = surf(i, z, spacing);
     var p = s.p;
-    let s0 = surf(i - 1, z);
-    let s1 = surf(i + 1, z);
+    let s0 = surf(i - 1, z, spacing);
+    let s1 = surf(i + 1, z, spacing);
     let along = s1.p - s0.p;
     let dz = max(0.12, spacing * 0.5);
-    let z0 = surf(i, z - dz);
-    let z1 = surf(i, z + dz);
+    let z0 = surf(i, z - dz, spacing);
+    let z1 = surf(i, z + dz, spacing);
     let across = z1.p - z0.p;
     var n = normalize(cross(across, along));
 
@@ -195,18 +282,8 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     n = normalize(n - vec3<f32>(g.x, 0.0, g.y) * calm);
 
     var o: Out;
-    o.live = vec3<f32>(0.0);
-    let row = (z - w.live.x) / w.live.y;
-    if w.live.z > 0.0 && row >= 0.0 && row < w.live.z - 1.0 {
-        let a = arc_at(i32(row), i);
-        let b = arc_at(i32(row) + 1, i);
-        if a >= 0.0 && b >= 0.0 {
-            let c = vec2<f32>(mix(a, b, fract(row)), row);
-            let rim = min(min(c.x, c.y), w.live.z - 1.0 - max(c.x, c.y));
-            o.live = vec3<f32>(c, smoothstep(0.0, 8.0, rim));
-            p += n * live_at(c).x * o.live.z;
-        }
-    }
+    o.own = 0u;
+    o.live = vec3<f32>(-1000.0, -1000.0, smoothstep(0.0, 4.0, inside));
     let dir = along / max(length(along), 1e-4);
     // under an overhang the profile runs backwards, which swaps rising and falling
     let rise = dir.y * clamp(dir.x * 8.0, -1.0, 1.0);
@@ -222,7 +299,6 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
         let lump = mix(mix(lumps(vec2<f32>(f.near, z)), lumps(vec2<f32>(f.far, z)), f.mix), lumps(vec2<f32>(s.label, z)), drift.z);
         p += (n * 0.75 + vec3<f32>(0.15, 0.5, 0.0)) * lump * white * 0.75;
     }
-    o.clip = position_world_to_clip(p);
     o.world = p;
     o.normal = n;
     let t = along + vec3<f32>(1e-4, 0.0, 0.0);
@@ -284,7 +360,9 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
 
     let h = water_depth(in.world.xz);
     let trust = in.drift.z;
-    let close = in.live.z > 0.0; // the finest foam is only drawn on the live water
+    let live = live_share(in.live.xy) * in.live.z;
+    if w.sea.w > 0.0 && in.own == 0u && min(min(in.live.x, in.live.y), w.live.z - 1.0 - max(in.live.x, in.live.y)) > 1.0 { discard; }
+    let close = live > 0.0; // the finest foam is only drawn on the live water
     let foamy = close || in.foam_thin.x > 0.01 || h < 3.0; // or by the shore
     let falls = (1.0 - trust) * (1.0 - in.drift.w);
     let rises = (1.0 - trust) * in.drift.w;
@@ -299,14 +377,14 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let d = (r1 * 0.22 + r2 * 0.14) / (1.0 + dist * 0.012);
     n = normalize(n - T * d.x - B * d.y);
     var live_foam = 0.0;
-    if in.live.z > 0.0 {
+    if live > 0.0 {
         let c = in.live.xy;
         let e = 0.6;
         let slope = vec2<f32>(live_at(c + vec2<f32>(e, 0.0)).x - live_at(c - vec2<f32>(e, 0.0)).x,
                               live_at(c + vec2<f32>(0.0, e)).x - live_at(c - vec2<f32>(0.0, e)).x) / (2.0 * e * w.live.y);
         let along = vec3<f32>(0.0, 0.0, 1.0) - n * n.z;
-        n = normalize(n - (T * slope.x + normalize(along) * slope.y) * in.live.z);
-        live_foam = live_at(c).y * in.live.z;
+        n = normalize(n - (T * slope.x + normalize(along) * slope.y) * live);
+        live_foam = live_at(c).y * live;
     }
 
     let ns = pa.cells + pb.cells + pc.cells;

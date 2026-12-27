@@ -36,7 +36,9 @@ A full 3D particle simulation was measured first (`cargo run -p gpubench`): on a
 
 - `layer.rs`: free-surface waves on a 9 m x 9 m grid at 7 cm, solved by FFT so every ripple length has
   its true speed. Tested against wave theory, Kelvin's wake angle and towing-tank drag of planing hulls.
-- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. The
+- `patch.rs`: wraps that grid onto the curved, moving wave and carries it with the wave's own water. Its rows line
+  up square to the reef, not along the points of the wave library, or wakes and forces come out sheared. In calm
+  water, where those points are a metre apart, it is drawn on a mesh of its own (`own_grid` in `water.rs`). The
   board's weight presses on it; its slope pushes back as drag and side force, and bumps jolt the board.
   Droplets are thrown by the rail, fly, and leave foam where they land.
 
@@ -76,6 +78,12 @@ argument of `whitewater` prints the lip position from both solvers over that ove
   and continues with a 2D free-surface Navier-Stokes solver (APIC particles, 9 cm cells on the 6 m reef):
   impact, splash-up, tube collapse, bore. The two solvers agree on the lip to a few centimetres.
 - `bake_lib.py` turns that into the outline of the water, its speed, trapped air and droplet tracks.
+- The solver's box has a seaward wall that echoes. `bake_lib.py` smooths those echoes out of the calm water behind
+  the breaker, and eases both ends of the box into the water beyond; a step there shows as ripples racing along the reef.
+  For the same reason only water under foam is ragged (`Reef::torn`), and neighbouring waves are joined along a steadied
+  crest line (`Reef::steady`), not at the highest splash of the moment.
+- The solver's surface is made of particles and grainy by a few cm. Where no foam hides that, `still_water` smooths it,
+  and the mesh points move steadily from row to row: either fault flashes around the falling lip.
 - The game replays it along the reef with a ragged edge. Droplets finer than the simulation are added on
   top, driven by how fast the simulated splash is moving. The simulated speed shoves the board.
 
