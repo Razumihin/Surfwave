@@ -3,22 +3,32 @@
 A surfing game where the waves are real: the swell comes from ocean buoys, the breaking waves are solved from the
 equations of water, and the board rides on the pressure that water puts on it.
 
-![Dropping in at Waimea Bay](docs/images/popup.jpg)
+![Dropping into a 7 m wave at Waimea Bay](docs/images/drop.jpg)
 
 | | |
 |---|---|
-| ![Down the line at Waimea](docs/images/waimea.jpg) | ![Inside the tube](docs/images/tube.jpg) |
-| ![Winter wetsuit in Thorlakshofn, Iceland](docs/images/iceland.jpg) | ![The village on Tutuila](docs/images/tutuila.jpg) |
-| ![The reef from above](docs/images/reef.jpg) | ![Choosing a surfer](docs/images/menu.jpg) |
+| ![A left on Tutuila, seen from inside the tube](docs/images/tube.jpg)<br>A left on Tutuila, seen from inside the tube | ![In the air off the lip at Waimea](docs/images/air.jpg)<br>In the air off the lip at Waimea |
+| ![A bottom turn at Thorlakshofn, Iceland, in a winter wetsuit](docs/images/iceland.jpg)<br>A bottom turn at Thorlakshofn, Iceland, in a winter wetsuit | ![Carving on a left on Tutuila](docs/images/left.jpg)<br>Carving on a left on Tutuila |
 
+All pictures are straight from the game and not retouched; only the text on the screen is turned off in most of them.
+
+**The waves**
 - **Measured swell.** Wave spectra from NOAA buoys in Hawaii and American Samoa, and from a wave model for Iceland.
-- **Solved waves.** A potential-flow solver overturns the wave, a Navier-Stokes solver takes over where the lip lands.
-- **A board that planes, carves and stalls.** Lift, drag, fins and rail, on live water that the board itself disturbs.
-- **Rights and lefts.** Waves peel both ways from the peak, and both ways can be surfed.
-- **Airs.** Hit the lip with speed and the board leaves the water. Turn in the air, and land it, or not.
-- **Four coasts** with their own reefs, light and buildings, from jungle ridges to a lava point with a lighthouse.
-- **Two surfers**, animated by what is happening to them, wipe-outs included, and dressed for the water they are in.
+- **Solved, not animated.** A potential-flow solver overturns the wave, a Navier-Stokes solver takes over where the lip
+  lands. They throw, barrel and peel both ways from the peak, up to 9 m high.
 - **A wave lab** to shape your own swell and reef, then surf it.
+
+**The surfing**
+- **A board that planes, carves and stalls.** Lift, drag, fins and rail, on live water that the board itself disturbs.
+- **Easy to start, hard to master.** One key catches a wave and gets you up. Or pick the moment and stand up yourself.
+- **Rights, lefts and airs.** Ride either side of the peak. Hit the lip with speed and the board leaves the water: spin, and
+  land it, or not.
+- **Keyboard or game controller**, with a stick that leans by degrees and a rumble when you land. The mouse turns the camera.
+
+**The place**
+- **Four coasts** with their own reefs, light and buildings, from jungle ridges to a lava point with a lighthouse.
+- **Water, sky and spray** with volumetric clouds, foam that tears and drifts, and the reef showing through.
+- **Two surfers**, animated by what is happening to them, wipe-outs included, and dressed for the water they are in.
 
 ## Run it
 
@@ -29,23 +39,27 @@ supports. On a Mac also the Xcode command line tools.
     cd Surfwave/app
     cargo run
 
-The first build takes several minutes. Everything the game needs is in the repository, some 300 MB. It has only been
-tried on macOS (Apple M4, about 60 frames a second); Linux and Windows should work but are untested.
+The first build takes several minutes. Everything the game needs is in the repository, some 400 MB. It runs at about 60
+frames a second on macOS (Apple M4) and on Linux (GeForce RTX 3080 in a laptop). Windows should work but is untested.
+
+![The start menu, choosing a surfer](docs/images/menu.jpg)
 
 The start menu picks who surfs, the place and the swell, and offers the wave lab and a flight along the coast. Esc
 comes back to it from anywhere.
 
 ## Controls
 
-**Press Space to catch a wave.** The surfer lines up, times the paddle, stands up and makes the first turn.
-Then you steer. The surfer is never moved behind your back: after a fall or a ride they climb back on the board
-right there, and Space catches the next wave from that part of the reef. Only near the end of the ride, where little
-of it is left, do they go back to the peak, on the same side: that long way is shown from afar, in some ten seconds. The clock runs
-fast only while they sit and wait for a wave. W, A, S or D stops either at any point.
+**Your first wave:** press Space. The surfer lines up, times the paddle, stands up and makes the first turn. Then you steer:
+tap A or D to shift your line, hold to carve, let go to hold the line.
 
 **Standing up yourself.** Press Space again as the wave reaches you and you stand up as soon as it carries the board, without
 waiting for the surfer to find the best moment. It also works when you paddle for the beach on your own, and on a wave
 that the surfer is letting go by: those mostly throw you, but it is yours to try.
+
+**After a ride.** The surfer is never moved behind your back: after a fall or a ride they climb back on the board right there,
+and Space catches the next wave from that part of the reef. Only near the end of the ride, where little of it is left, do
+they go back to the peak, on the same side: that long way is shown from afar, in some ten seconds. The clock runs fast only
+while they sit and wait for a wave. W, A, S or D stops either at any point.
 
 **Rights and lefts.** On which side of the peak you lie decides which way you ride. You start on the right; N at the peak
 paddles over to its other side, for a left, and N again back. The surfers ride with the left foot forward, so with their
@@ -68,6 +82,19 @@ surfer's own, so from a camera in front of them they look swapped.
 | Mouse | drag to turn the camera | drag to turn the camera |
 | Shift | duck dive | crouch; release in a turn to pump |
 
+| Any time | |
+|---|---|
+| C | next camera; drag with the left mouse button to turn it round the surfer, right-click to turn it back |
+| P | watch the autopilot; any playing key takes over again |
+| V | fly over the scenery, while lying on the board |
+| L | wave lab |
+| 1-3, 4-7 | measured swell, ideal swell |
+| Tab | pause, also to look about |
+| Esc | menu |
+
+Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. Some 25 m from the
+beach it gets too shallow: a ride ends there, and nobody paddles further in.
+
 **With a game controller** the stick leans by degrees, for finer lines than keys can draw. Just start using it; the prompts
 follow whatever you touched last. The buttons are named as on an Xbox controller.
 
@@ -83,15 +110,12 @@ follow whatever you touched last. The buttons are named as on an Xbox controller
 Left bumper: next camera. Select: pause. Start: menu. Stick or D-pad and A work the menu and the wave lab. It rumbles when you
 stand up, land and fall. The autopilot and picking swells by number are on the keyboard only.
 
-Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. Some 25 m from the
-beach it gets too shallow: a ride ends there, and nobody paddles further in. P watches the
-autopilot (any playing key takes over again), C camera (drag with the left button to turn it round the surfer, right-click to turn it back; Tab pauses to look about), V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
-Tab pause, Esc menu.
-
 ## Wave lab
 
 L opens sliders for the swell (height, period, direction, how clean the sets are), the wind chop, the peel and
 the speed of time, with the break in view. Drag them or use the arrow keys; L again surfs the result.
+
+![The wave lab, with a 6 m swell breaking on the reef](docs/images/lab.jpg)
 
 - Peel reshapes the reef edge (`Reef::shape`): below about 70 % with the swell against that side, the wall comes
   down at once and there is nothing to ride. The surfer lets such waves go by.
@@ -104,6 +128,11 @@ the speed of time, with the break in view. Drag them or use the arrow keys; L ag
 
 Each source of swell has the coast that lies behind it: shoreline, terrain, what grows and stands there, the far
 land, the light and the water. The places are drawn after the real ones, not measured from them.
+
+| | |
+|---|---|
+| ![The beach at Waimea Bay, Oahu](docs/images/waimea.jpg)<br>The beach at Waimea Bay, Oahu | ![The village church on Tutuila, American Samoa](docs/images/tutuila.jpg)<br>The village church on Tutuila, American Samoa |
+| ![The boulder point at Thorlakshofn, Iceland](docs/images/thorlakshofn.jpg)<br>The boulder point at Thorlakshofn, Iceland | ![Swell on the lava point at Grindavik, Iceland](docs/images/grindavik.jpg)<br>Swell on the lava point at Grindavik, Iceland |
 
 | Place | Swell | Coast |
 |---|---|---|
