@@ -16,7 +16,7 @@ use bevy::{
 use surfwave_sim::{
     layer::{H, N},
     patch::SPAN,
-    reef::{D, DZ, PEAK, Reef, Wave, Z0},
+    reef::{D, DZ, PEAK, Reef, Wave, Z0, side_of},
     smoothstep,
 };
 
@@ -369,7 +369,7 @@ fn lines(reef: &Reef, place: usize) -> Vec<f32> {
 fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
     let Some(w) = w else { return WaveInfo { a: vec4(-1.0, 1.0, 0.0, 0.0), b: vec4(1.0, 1.0, 0.0, 0.0), x: Vec4::ZERO } };
     let age = t - w.t;
-    let env = smoothstep(-78.0, -60.0, age) * (1.0 - smoothstep(38.0, 50.0, age)); // fade in far out, fade out in the lagoon
+    let env = Reef::shown(age);
     WaveInfo {
         // times are relative to now, so f32 stays precise however long the session runs
         a: vec4(w.layer as f32, w.s as f32, (w.t - t) as f32, w.p as f32),
@@ -401,8 +401,10 @@ fn update_water(s: Res<Session>, time: Res<Time>, mut gone: Local<f32>, mut slot
         let Some(mut m) = mats.get_mut(&handle.0) else { continue };
         let at = |k: Option<usize>| info(reef, k.and_then(|k| live.get(k)).copied(), surf.t);
         let z = surf.surfer.pos.z;
-        let pocket = reef.pocket_z(live[i], surf.t);
-        let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 * live[i].grown { 0.5 * (z + pocket) } else { z };
+        let side = surf.surfer.side;
+        let pocket = reef.pocket(live[i], side, surf.t);
+        // (the mesh is finest a little behind its middle, as seen going right)
+        let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 * live[i].grown { 0.5 * (z + pocket) + 3.0 * (1.0 - side) } else { z };
         m.params = WaterParams {
             waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1)), at(i.checked_sub(2))],
             chop: surf.sea.chop.map(Vec4::from_array),
@@ -441,8 +443,12 @@ fn update_sky(s: Res<Session>, far: Res<Horizons>, heaven: Res<Sky>, cam: Single
 fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<LipSpray>>, mut mats: ResMut<Assets<SprayMaterial>>) {
     let (surf, reef) = (&s.surf, &s.surf.reef);
     // the wave that is breaking nearest to the surfer
-    let landing = |w: &Wave| reef.pocket_z(w, surf.t - reef.lip_time(w));
-    let breaking = |w: &&Wave| w.breaks && landing(w) > PEAK + 0.5 && landing(w) < reef.kind.ride_end + 165.0;
+    // on their side of the peak
+    let side = side_of(surf.surfer.pos.z);
+    let landing = |w: &Wave| reef.pocket(w, side, surf.t - reef.lip_time(w));
+    // (a left closes out some way past its end)
+    let last = side * (reef.kind.end(side) - PEAK) + if side < 0.0 { 95.0 } else { 165.0 };
+    let breaking = |w: &&Wave| w.breaks && (0.5..last).contains(&(side * (landing(w) - PEAK)));
     let near = |w: &Wave| (landing(w) - surf.surfer.pos.z).abs();
     let found = surf.waves.iter().filter(breaking).min_by(|a, b| near(a).total_cmp(&near(b)));
     let on = found.is_some();
@@ -450,7 +456,7 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
     let l = &reef.layers[f.layer];
     let z = landing(f);
     // the top of the wave from well ahead of the break to where it has long come down
-    let (first, apart) = (z - 75.0 * f.grown, 110.0 * f.grown / (PLACES_ALONG - 1) as f64);
+    let (first, apart) = (z - 75.0 * side * f.grown, 110.0 * side * f.grown / (PLACES_ALONG - 1) as f64);
     let crest = std::array::from_fn(|i| {
         let z = first + i as f64 * apart;
         let x = reef.crest_x(f, z, surf.t);
@@ -465,7 +471,7 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
             b: vec4(f.c0 as f32, l.crest_x as f32, reef.vert as f32, l.land as f32),
             p: vec4(reef.tunit as f32, reef.dt as f32, D as f32, if on { f.at as f32 } else { 0.0 }),
             q: vec4(Z0 as f32, DZ as f32, reef.track_count as f32, (reef.segments * 100 + reef.segment_rows) as f32),
-            r: vec4(z as f32, SPRAY_REACH * f.grown as f32, l.tracks_from as f32, surf.t as f32),
+            r: vec4(z as f32, side as f32 * SPRAY_REACH * f.grown as f32, l.tracks_from as f32, surf.t as f32),
             c: vec4(first as f32, apart as f32, 5.0, BLOWN as f32),
             crest,
         };

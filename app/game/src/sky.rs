@@ -157,7 +157,7 @@ fn drift(s: Res<Session>, time: Res<Time>, mut w: ResMut<Weather>, mut fog: Sing
     if w.place != s.place {
         *w = Weather { clock: 0.0, place: s.place };
     } else if !s.paused {
-        w.clock += (time.delta_secs() * s.pace).min(0.5 * STEP);
+        w.clock += (time.delta_secs() * s.pace * s.surf.rate as f32).min(0.5 * STEP);
     }
     fog.directional_light_exponent = w.clock;
 }

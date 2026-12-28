@@ -242,6 +242,10 @@ mod tests {
             assert!(all.len() > 3 && surf.buoys[all[0]].station == p.station, "{}: no measured swell", p.name);
             assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join(p.horizon).exists());
             // the lagoon has to have room for the reef, as far as it is ridden
+            for z in (p.reef.left_end as i32 - 70..=p.reef.ride_end as i32 + 70).step_by(5) {
+                let (shore, stop) = (p.shore(z as f32), reef.shallows(z as f64) as f32);
+                assert!((15.0..90.0).contains(&(shore - stop)), "{}: surfers stop {:.0} m from the beach at {z}", p.name, shore - stop);
+            }
             for z in (-2000..250).step_by(10) {
                 assert!(p.shore(z as f32) > reef.edge(z as f64) as f32 + 180.0, "{}: beach on the reef at {z}", p.name);
             }

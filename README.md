@@ -14,6 +14,8 @@ equations of water, and the board rides on the pressure that water puts on it.
 - **Measured swell.** Wave spectra from NOAA buoys in Hawaii and American Samoa, and from a wave model for Iceland.
 - **Solved waves.** A potential-flow solver overturns the wave, a Navier-Stokes solver takes over where the lip lands.
 - **A board that planes, carves and stalls.** Lift, drag, fins and rail, on live water that the board itself disturbs.
+- **Rights and lefts.** Waves peel both ways from the peak, and both ways can be surfed.
+- **Airs.** Hit the lip with speed and the board leaves the water. Turn in the air, and land it, or not.
 - **Four coasts** with their own reefs, light and buildings, from jungle ridges to a lava point with a lighthouse.
 - **Two surfers**, animated by what is happening to them, wipe-outs included, and dressed for the water they are in.
 - **A wave lab** to shape your own swell and reef, then surf it.
@@ -36,18 +38,34 @@ comes back to it from anywhere.
 ## Controls
 
 **Press Space to catch a wave.** The surfer lines up, times the paddle, stands up and makes the first turn.
-Then you steer. Every key does the same thing whichever camera is on: riding, left and right are the
+Then you steer. The surfer is never moved behind your back: after a fall or a ride they climb back on the board
+right there, and Space catches the next wave from that part of the reef. Only near the end of the ride, where little
+of it is left, do they go back to the peak, on the same side: that long way is shown from afar, in some ten seconds. The clock runs
+fast only while they sit and wait for a wave. W, A, S or D stops either at any point.
+
+**Rights and lefts.** On which side of the peak you lie decides which way you ride. You start on the right; N at the peak
+paddles over to its other side, for a left, and N again back. The surfers ride with the left foot forward, so with their
+back to the wave on a left, and A leads up its face there, D down.
+
+**Jumping.** Drop down the face for speed, then hold a hard carve up and over the lip, a little before it breaks. The key you
+came up with does nothing more once you are in the air: let go to land straight, or press A or D again to spin, all the way round if
+you are high enough. With speed the lip throws you back onto the face; go slowly, or far out on the shoulder, and you drop
+down the back of the wave, where the surfer lies down on the board again. Too late, and the lip takes you.
+
+Every key does the same thing whichever camera is on: riding, left and right are the
 surfer's own, so from a camera in front of them they look swapped.
 
 | | Lying on the board | Riding |
 |---|---|---|
-| Space | go for the next good wave (a tap is enough) | |
+| Space | go for the next good wave from here (a tap is enough) | let the wave go: jump off over its back |
+| N | paddle back up to the peak, for the longest ride; at the peak, over to its other side | |
 | A / D | paddle along the reef (left / right looking out to sea) | steer: tap to shift your line, hold to carve, let go to hold the line |
 | W / S | paddle out to sea / to the beach | weight on the front / back foot (back stalls) |
 | Shift | duck dive | crouch; release in a turn to pump |
 
-Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. P watches the
-autopilot (any playing key takes over again), C camera, N next set wave, V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
+Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. Some 25 m from the
+beach it gets too shallow: a ride ends there, and nobody paddles further in. P watches the
+autopilot (any playing key takes over again), C camera, V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
 Tab pause, Esc menu.
 
 ## Wave lab
@@ -55,8 +73,9 @@ Tab pause, Esc menu.
 L opens sliders for the swell (height, period, direction, how clean the sets are), the wind chop, the peel and
 the speed of time, with the break in view. Drag them or use the arrow keys; L again surfs the result.
 
-- Peel reshapes the reef edge (`Reef::shape`): below about 70 % with the swell against the ride, the wall comes
+- Peel reshapes the reef edge (`Reef::shape`): below about 70 % with the swell against that side, the wall comes
   down at once and there is nothing to ride. The surfer lets such waves go by.
+- Direction favours one side: swell that slows the rights hurries the lefts.
 - Period sets spacing and how much the swell grows over the reef, not the shape of the breaking wave: that comes
   from the solved library, which was made for one reef slope. Waves over 4.6 m are its largest ones scaled up, to 9 m.
 - Wind chop is only drawn; the board does not feel it.
@@ -87,7 +106,7 @@ into one. The swells are a snapshot; `python3 data/fetch_buoys.py` fetches the l
 | `solver/` | C++ solvers for the breaking waves, the script that bakes their output, and the painter of the far mountains. |
 | `people/` | Blender: the two surfers, their clothes, rig and animations. [README](people/README.md) |
 | `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game; the high clouds; the paint of the surfboard. |
-| `godot/` | The original prototype, kept as the reference for the port. |
+| `godot/` | The original prototype. The game has moved on from it and no longer has to match it. |
 
 [How it works](docs/how-it-works.md) explains the water, the surfer, the reefs and the land, how to rebuild each part,
 and the known limits. Rebuilding needs Blender (5.3.1; anything from 4.0 on makes the surfers), for the waves a C++ compiler; playing needs neither.
@@ -95,14 +114,15 @@ and the known limits. Rebuilding needs Blender (5.3.1; anything from 4.0 on make
 ## Tests
 
     cd app
-    cargo test -p surfwave-sim -- --nocapture   # physics, including 36 rides recorded from Godot
+    cargo test -p surfwave-sim -- --nocapture   # physics, with whole rides, jumps and sessions
     cargo run -- --shots <dir>                  # save staged scenes from every camera
     cargo run -- --falls <dir>                  # come off the board in three ways, picture by picture
+    cargo run -- --play <dir>                   # play from the keyboard: catch, fall, go again, paddle about
     cargo run -- --live <dir>                   # play normally for a minute, with pictures
     cargo run -- --tour <dir>                   # stop along the flight over the scenery for pictures
     cargo run -- --bench                        # frame and graphics card times without vsync; --flight times the flight instead
 
-Add `--surfer man|woman` to any of them.
+Add `--surfer man|woman` or `--left` (start on the lefts) to any of them.
 
 
 ## Data and credits

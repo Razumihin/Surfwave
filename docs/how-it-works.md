@@ -17,16 +17,30 @@ timed along the 4 m contour; the edge of each reef is shaped to peel the same. W
 (ODbL), smoothed. Each slope has its own solved waves. What the depths do not show is invented: the ledge where one
 takes off, bumps in the wall, and everything under about 100 m in size. The Hopsnes lighthouse really stands some
 900 m from the rideable corner; here it is nearer.
+The other way, to the left, every reef has the same wall: the coral reef's right in a mirror (`far_slope`), somewhat slower
+because most swells run against it, and shorter, some 200 m: beyond `left_end` the edge straightens and the rest breaks all at
+once. That side is invented for the Icelandic reefs too.
 To add a place: a station in `data/fetch_buoys.py`, an entry in `PLACES`, a picture from `solver/panorama.cpp`.
 
 ## Catching a wave
 
-Waves stand up first at the peak (`PEAK` in `reef.rs`) and peel away from it. Too early and the wave is not
+Waves stand up first at the peak (`PEAK` in `reef.rs`) and peel away from it both ways: rights toward +z, lefts toward -z.
+Where the surfer lies decides which it will be (`side_of`), and `Surfer::side` keeps it from when they stand up; it
+turns round what is ahead, where the ride ends and what the pilot steers by, while lean, roll and forces are the
+board's own left and right on either side. `tests/lefts.rs` rides a reef and its mirror image and fails if the two rides
+differ. The way from one side to the other leads round outside the peak, where waves break first. Too early and the wave is not
 steep enough to slide down, too late and it throws you: a paddler has a window of about half a second. So
 going for a wave is one decision, and the surfer works out the rest: `Surf::go` rehearses different starting
 times and paddling strengths with the same physics as the ride and uses the one that ends best. Paddling can
 be up to four times as strong as a real surfer's when that is what it takes; the wave still has to pick the
 board up. A wave that cannot be made is let go by, and a surfer left alone holds their place in the lineup.
+Nothing in play cuts to another place or time. After a fall or a ride the surfer gets back on the board where they
+are (`Surf::mount`), and a wave can be caught at any station along the reef where rehearsal says so (`Surf::seek`).
+What would take minutes is shortened (`Trip`): a lull runs fast while the surfer sits still, and the long way back to
+the peak is watched from a camera that stays where it is, with the surfer moved over the water without forces. A
+camera that goes along would make it look as if the sea ran past them; that is also why the clock never runs fast
+while someone paddles close by. `Reef::hem` keeps everyone
+between the open sea and the shallows. `tests/staying.rs` plays sessions and fails if anyone jumps.
 `tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player.
 
 ## Large waves
@@ -66,10 +80,19 @@ A full 3D particle simulation was measured first (`cargo run -p gpubench`): on a
   Each wears light clothes in warm water and a hooded wetsuit, boots and gloves in cold: the place decides.
 - `actions.rs` picks and blends those animations from what is happening: paddle stroke, sitting, diving,
   standing up, lean, crouch, load. `body.rs` keeps them true to the physics: feet planted on the deck by IK,
-  body balanced against gravity plus acceleration, every joint following as a damped spring.
+  body balanced against gravity plus acceleration, every joint following as a damped spring. It also lets the fingers hang
+  loose while riding (`LOOSE`) and stops wrists from bending further sideways than wrists do (`ASIDE`).
+- Jumps (`Air` in `surfer.rs`): the water can push the board but hardly pull it. Where it drops away faster than the board falls,
+  and the board is rising at more than `LAUNCH`, `launch` lets go of it, and `fly` is free fall with a rider who can turn it. Two
+  things are for the fun of it: the lip kicks a little harder than it would (`KICK`), and carries a fast rider along so that they come
+  down just before the crest (`thrown`). Landing costs balance by how hard the board hits and how far it points from where it is going.
+  Behind the wave the ride ends quietly (`End::Over`). `tests/airs.rs` jumps on every reef, and fails if a quiet ride leaves the water.
 - A fall (`Fall` in `surfer.rs`) starts from the posture of that moment and turns over according to its cause: over the
   nose, over the low rail, with the lip, off swept feet, or sitting back when the wave is lost. The wave holds the body
   under for longer the bigger it is; then it floats up, head first, and treads water beside the board on its leash.
+- Getting back on (`over_the_tail` in `body.rs`): the board comes round with its tail toward the surfer, who puts both hands
+  on it, kicks, and slides on over the edge. After a ride they lie down as they got up, the other way round.
+  `tests/climbing.rs` fails if any bone passes through the board.
 
 To reshape the reef change `edge_slope()` in `app/sim/src/reef.rs`; the shader follows automatically.
 
@@ -216,4 +239,4 @@ The coral reef is fictional and is turned to face each buoy's average swell. Wav
 all have the largest shape in the library, scaled, and end at 9 m. Each spectral wave becomes a solitary wave of the same
 height, so period sets the timing but not the shape. The whitewater is
 solved in cross-section: its raggedness along the crest is added, not simulated.
-Slices do not exchange water along the crest and waves do not interact. The board stays on the surface (no airs). The live water covers 9 m around the board, does not change the big wave.
+Slices do not exchange water along the crest and waves do not interact. The live water covers 9 m around the board, does not change the big wave.

@@ -81,7 +81,7 @@ fn trace(reef: &Reef, w: &Wave, i0: f64, z: f64, t: f64, row: &mut Row) {
         [x, y, u, v, 0.0]
     };
     let reach = HALF + 0.6 + SLIP;
-    let start = i0 as usize;
+    let start = (i0 as usize).min(reef.n - 2);
     row.p.clear();
     // up the wave from the board, then down
     let (mut last, mut i) = (base, start as isize);
@@ -176,6 +176,14 @@ impl Patch {
         p
     }
 
+    /// Flat again, around where the surfer is now.
+    pub fn rest(&mut self, reef: &Reef, s: &Surfer, t: f64) {
+        self.row0 = (s.pos.z / H as f64).round() as i64 - N as i64 / 2;
+        self.layer = Layer::default();
+        self.drops.clear();
+        trace_all(reef, s, self.row0, t, &mut self.rows);
+    }
+
     /// The surfer has moved over to another wave, in the calm between the two: lay the water as it
     /// is onto the new wave, each bit where it was.
     pub fn rebase(&mut self, reef: &Reef, s: &Surfer, t: f64) {
@@ -255,6 +263,7 @@ impl Patch {
         }
         s.water = hull.map(|h| self.feel(s, &h));
         self.spray(s, dt as f32);
+        s.slam = 0.0;
         self.fly(dt as f32);
     }
 
@@ -269,6 +278,9 @@ impl Patch {
                     self.press[q] = 2600.0 * (-d2 * H * H / 0.10).exp();
                 }
             }
+            return None;
+        }
+        if s.air.is_some() {
             return None;
         }
         let row = &self.rows[N / 2];
@@ -366,7 +378,25 @@ impl Patch {
             }
             return;
         }
-        if s.stage == crate::surfer::Stage::Prone && s.speed_water < 3.5 {
+        if s.stage == crate::surfer::Stage::Prone && s.speed_water < 5.5 {
+            return;
+        }
+        if s.slam > 1.0 {
+            // the flat of the board comes down on the water: a sheet out from under both rails
+            let (hit, across) = (s.slam as f32, s.normal.cross(s.fwd).as_vec3());
+            for k in 0..(170.0 * hit) as usize {
+                let (rail, along) = (if k % 2 == 0 { 1.0 } else { -1.0 }, ((k * 7) % 20) as f32 / 20.0 * 1.5 - 0.9);
+                let out = across * rail;
+                throw(s.pos.as_vec3() + s.fwd.as_vec3() * along + out * 0.22, s.vel.as_vec3() * 0.45 + out * (0.7 + 0.35 * hit) + Vec3::Y * (0.8 + 0.42 * hit), 0.9, 0.016);
+            }
+        }
+        if s.air.is_some() {
+            // what still runs off the tail
+            if s.air.is_some_and(|a| a.age < 0.35) {
+                for _ in 0..(420.0 * dt) as usize + 1 {
+                    throw(s.pos.as_vec3() - s.fwd.as_vec3() * 0.8, s.vel.as_vec3() * 0.8, 0.8, 0.012);
+                }
+            }
             return;
         }
         let work = (((s.side_force.abs() - 3.0) / 11.0).max(0.0) + 4.0 * (s.slip.abs() - 0.10).max(0.0)) * s.speed_water / 9.0;

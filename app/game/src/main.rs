@@ -1,10 +1,10 @@
 //! Surfwave: a Pacific reef break driven by measured swell.
 //!
 //! Test flags: --shots <dir> saves staged scenes and quits (--scenes tube,drone only those, --least 7 only on waves that high); --live <dir> plays normally for a
-//! minute, saving a picture every few seconds; --horizon <dir> looks all round from low and high
+//! minute, saving a picture every few seconds; --play <dir> does so from the keyboard: catches a wave, comes off, goes again from there, paddles about and goes back to the peak; --horizon <dir> looks all round from low and high
 //! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame and graphics card times
 //! without vsync and quits, of riding or with --flight of the flight over the scenery; --swell <n> picks the starting swell and with it the place, --place <n>
-//! another place; --surfer man|woman picks who surfs.
+//! another place; --left surfs the lefts; --surfer man|woman picks who surfs.
 mod control;
 mod cumulus;
 mod lab;
@@ -28,7 +28,7 @@ use bevy::{
     window::{PresentMode, WindowLevel, WindowResolution},
 };
 use std::path::PathBuf;
-use surfwave_sim::{actions::PEOPLE, surf::Surf, surfer::{Keys, Stage}};
+use surfwave_sim::{actions::PEOPLE, reef::LEFT, surf::Surf, surfer::{Keys, Stage}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -76,6 +76,8 @@ struct TestRun {
     tour: Option<PathBuf>,
     /// Come off the board in several ways, one picture after another.
     falls: Option<PathBuf>,
+    /// Play from the keyboard, with two pictures a second.
+    play: Option<PathBuf>,
     /// Work the start menu from the keyboard.
     menu: Option<PathBuf>,
     clock: f32,
@@ -87,18 +89,22 @@ struct TestRun {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-    let test = TestRun { shots: after("--shots").map(PathBuf::from), scenes: after("--scenes").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(), least: after("--least").and_then(|h| h.parse().ok()).unwrap_or(0.0), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
+    let test = TestRun { shots: after("--shots").map(PathBuf::from), scenes: after("--scenes").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(), least: after("--least").and_then(|h| h.parse().ok()).unwrap_or(0.0), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), play: after("--play").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
     let swell = after("--swell").and_then(|s| s.parse().ok()).unwrap_or(3);
     let place = after("--place").and_then(|s| s.parse::<usize>().ok()).filter(|p| *p < place::PLACES.len());
-    let watch = test.bench || test.shots.is_some() || test.falls.is_some() || test.live.is_some() || test.horizon.is_some() || test.tour.is_some() || test.menu.is_some();
+    let watch = test.bench || test.shots.is_some() || test.falls.is_some() || test.live.is_some() || test.horizon.is_some() || test.tour.is_some() || test.menu.is_some() || test.play.is_some();
     let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data");
-    let menu = test.menu.is_some();
+    let (menu, play) = (test.menu.is_some(), test.play.is_some());
     let present_mode = if test.bench || test.shots.is_some() { PresentMode::AutoNoVsync } else { PresentMode::AutoVsync };
     let mut surf = Surf::new(&data, swell, 11);
     if let Some(p) = place
         && !place::PLACES[p].swells(&surf).contains(&swell)
     {
         place::arrive(&mut surf, p, 11);
+    }
+    if args.iter().any(|a| a == "--left") {
+        surf.side = LEFT;
+        surf.skip();
     }
     let bench = test.bench;
     let who = after("--surfer").and_then(|n| PEOPLE.iter().position(|p| *p == n)).unwrap_or(0);
@@ -111,12 +117,12 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(Color::BLACK))
-        .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch, paused: false, camera: if watch { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
+        .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch && !play, paused: false, camera: if watch && !play { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
         .insert_resource(test)
         .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, wet::WetPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
         .add_systems(Startup, move |mut s: ResMut<Session>| if !watch || menu { menu::open(&mut s) })
         .add_systems(Update, (control::keys, test_run, advance).chain())
-        .add_systems(PreUpdate, work_menu.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, (work_menu, play_keys).after(bevy::input::InputSystems))
         .add_systems(PostUpdate, look_round.before(TransformSystems::Propagate));
     if bench {
         app.add_plugins(RenderDiagnosticsPlugin);
@@ -143,9 +149,9 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
     t.frame += 1;
     if let Some(dir) = t.shots.clone() {
         const EVERY: u32 = 80;
-        const SCENES: [(&str, usize); 19] =
+        const SCENES: [(&str, usize); 23] =
             [("sit", 0), ("sitclose", 5), ("paddle", 0), ("paddleclose", 5), ("glide", 5), ("popup1", 5), ("popup2", 5), ("front", 0), ("chase", 1), ("tube", 2), ("drone", 3), ("close", 5), ("carve", 5), ("dive", 5), ("boat", 4),
-             ("impact", view::INSPECT), ("curtain", view::INSPECT + 1), ("bore", view::INSPECT + 2), ("above", view::INSPECT + 3)];
+             ("impact", view::INSPECT), ("curtain", view::INSPECT + 1), ("bore", view::INSPECT + 2), ("above", view::INSPECT + 3), ("air", 5), ("airfront", 0), ("airchase", 1), ("landing", 5)];
         let warm = 60; // let pipelines compile
         if t.frame < warm {
             return;
@@ -169,6 +175,7 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
                     "glide" => b.stage == Stage::Prone && b.speed_water > 2.4 && b.vel.x > 4.5 && s.due().abs() < 2.5 && s.reef.broken(&b.wave, b.pos.z, s.t) == 0.0,
                     "popup1" | "popup2" => (1e-6..0.03).contains(&b.time_up()),
                     "dive" => s.due() < 9.0,
+                    "air" | "airfront" | "airchase" | "landing" => b.time_up() > 5.0,
                     _ => b.time_up() > 9.0,
                 }
             };
@@ -188,6 +195,17 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             }
             s.camera = cam;
             surf = &mut s.surf;
+            if name.starts_with("air") || name == "landing" {
+                // down the face, hard up again and off the lip
+                for k in 0..60 * 8 {
+                    let b = &surf.surfer;
+                    if b.end.is_some() || if name == "landing" { b.landed.is_some() } else { b.air.is_some_and(|a| a.age > 0.15) } {
+                        break;
+                    }
+                    let lean = if k < 54 { b.side } else if b.air.is_none() { -b.side } else { 0.0 };
+                    surf.advance(dt, Some(Keys { lean, ..default() }));
+                }
+            }
             info!("{name}: due {:.1} stage {:?} end {:?} wave {:.1} m", surf.due(), surf.surfer.stage, surf.surfer.end, surf.surfer.wave.h);
         }
         let frames = match name {
@@ -195,11 +213,14 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             "popup1" => 15,
             "popup2" => 34,
             "dive" => 34,
+            "air" | "airfront" | "airchase" => 22,
+            "landing" => 5,
             _ => 70,
         };
         if phase < frames {
             let keys = match name {
-                "carve" if phase > 30 => Some(Keys { lean: -1.0, crouch: true, ..default() }),
+                "carve" if phase > 30 => Some(Keys { lean: -surf.surfer.side, crouch: true, ..default() }),
+                "air" | "airfront" | "airchase" | "landing" => Some(Keys::default()),
                 "dive" => Some(Keys { crouch: true, ..default() }),
                 _ => None,
             };
@@ -211,8 +232,8 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
     }
     if let Some(dir) = t.falls.clone() {
         const EVERY: u32 = 8; // frames drawn to save one picture
-        const PICTURES: u32 = 20;
-        const WAYS: [&str; 3] = ["balance", "foam", "nose"];
+        const PICTURES: u32 = 40; // until they lie on the board again
+        const WAYS: [&str; 4] = ["balance", "foam", "nose", "end"]; // the last not a fall: lying down after a ride
         let Some(f) = t.frame.checked_sub(60) else { return };
         let (way, n, phase) = ((f / (EVERY * PICTURES)) as usize, f / EVERY % PICTURES, f % EVERY);
         let Some(&name) = WAYS.get(way) else {
@@ -237,6 +258,7 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
                 match name {
                     "balance" => surf.surfer.balance = -1.0,
                     "nose" => surf.surfer.pearl = 2.0,
+                    "end" => (surf.surfer.end, surf.since_end) = (Some(surfwave_sim::surfer::End::Channel), 0.0),
                     _ => {}
                 }
                 surf.advance(dt, Some(Keys { weight: if name == "foam" { -1.0 } else { 0.0 }, ..default() }));
@@ -310,6 +332,52 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
             info!("bench: median {:.2} ms, 99th percentile {:.2} ms ({:.0} fps median)", t.times[n / 2], t.times[n * 99 / 100], 1000.0 / t.times[n / 2]);
             exit.write(AppExit::Success);
         }
+    }
+}
+
+/// `--play`: presses the keys of a short session, by what has happened so far, and takes two pictures a second.
+fn play_keys(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, mut k: ResMut<ButtonInput<KeyCode>>, time: Res<Time<Real>>, mut step: Local<(usize, f32)>, mut worst: Local<f32>, mut exit: MessageWriter<AppExit>) {
+    let Some(dir) = t.play.clone() else { return };
+    t.frame += 1;
+    if t.frame < 120 {
+        return; // let pipelines compile
+    }
+    let was = t.clock;
+    t.clock += time.delta_secs();
+    step.1 += time.delta_secs();
+    *worst = worst.max(time.delta_secs());
+    let lying = s.surf.surfer.stage == Stage::Prone && s.surf.surfer.end.is_none();
+    let (key, done) = match step.0 {
+        // a tap, and up on the first wave; then off it halfway
+        0 | 4 => (Some(KeyCode::Space), step.1 > 0.1),
+        1 | 5 => (None, s.surf.surfer.time_up() > 7.0 || step.1 > 60.0),
+        2 => (Some(KeyCode::Space), !s.surf.riding()),
+        3 | 6 => (None, lying && step.1 > 3.0),
+        7 => (Some(KeyCode::KeyA), step.1 > 5.0),
+        8 => (Some(KeyCode::KeyS), step.1 > 5.0),
+        // a wave may have picked them up on the way in
+        9 => (None, lying),
+        10 => (Some(KeyCode::KeyN), step.1 > 0.1),
+        11 => (None, s.surf.crossing().is_none() && !s.surf.waiting() && step.1 > 1.0),
+        _ => {
+            exit.write(AppExit::Success);
+            return;
+        }
+    };
+    if step.0 == 5 && done || step.0 == 9 && s.surf.riding() {
+        s.surf.surfer.balance = -1.0;
+    }
+    if done {
+        if let Some(key) = key { k.release(key) }
+        *step = (step.0 + 1, 0.0);
+    } else if let Some(key) = key.filter(|key| !k.pressed(*key)) {
+        k.press(key);
+    }
+    if (was * 2.0) as u32 != (t.clock * 2.0) as u32 {
+        let (n, b) = ((t.clock * 2.0) as u32, &s.surf.surfer);
+        info!("play {n:03} step {}: {:?} {:?} at {:.0}, clock {:.1}x, due {:.1} s, slowest frame {:.0} ms", step.0, b.stage, b.end, b.pos, s.surf.rate, s.surf.due(), *worst * 1000.0);
+        *worst = 0.0;
+        commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("play{n:03}.png"))));
     }
 }
 

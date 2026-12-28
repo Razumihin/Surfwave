@@ -10,7 +10,7 @@ struct Spray {
     b: vec4<f32>, // speed before, solver x of the crest, row of "vertical", landing row
     p: vec4<f32>, // tunit, dt, D, where it breaks in metres from the edge (0 = no spray)
     q: vec4<f32>, // reef z0, reef dz, droplets, 100 * segments + rows per segment
-    r: vec4<f32>, // where the lip lands (z), length of reef covered, first track row, session time
+    r: vec4<f32>, // where the lip lands (z), length of reef covered (negative on a left, which runs toward -z), first track row, session time
     c: vec4<f32>, // z of the first place in `crest`, how far they lie apart, wind out to sea, quads for the spindrift
     crest: array<vec4<f32>, 48>, // the top of the wave along the reef: x, y, how hard the wind tears at it; how many times larger it is than fits the reef
 }
@@ -93,7 +93,7 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     if v.x < s.c.w { return spindrift(v); }
     let h = hash(vec3<f32>(v.x, 11.0, 5.0));
     // quads are fixed to the reef and recycled from the tail end to the front
-    let lead = s.r.x + 2.0;
+    let lead = s.r.x + 2.0 * sign(s.r.y);
     let reach = s.r.y * select(1.0, 0.28, h.z < 0.65); // most of them near the impact
     let turn = (lead - h.x * reach) / reach;
     let z = lead - fract(turn) * reach;
