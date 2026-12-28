@@ -1,14 +1,15 @@
 # The surfers
 
-A man and a woman, each with clothes for warm and for cold water. Scripts in headless Blender (4.5 LTS) make both:
+A man and a woman, each with clothes for warm and for cold water. Scripts in headless Blender (5.3.1; anything from 4.0 on works) make both:
 
-    people/build.sh            # a minute and a half; `people/build.sh rig` redoes only rig and actions
+    people/build.sh            # some eight minutes; `people/build.sh rig` redoes only rig and actions
 
 | File | What |
 |---|---|
 | `cast.py` | Who they are: build, face, skin, eyes, hair. **Change the people here.** |
 | `human.py` | MakeHuman's body: shapes mixed, joints, weights, things fitted to it. |
 | `anatomy.py` | Where this person's joints are. |
+| `muscle.py` | Collar bones, muscles, tendons, kneecaps: ridges and hollows laid on MakeHuman's smooth body. |
 | `outfits.py` | The clothes: cut, draped and painted. |
 | `looks.py` | Skin, eyes, brows, lashes, hair. |
 | `shop.py` | Tools: cutting, fitting, unwrapping, and painting by place on the body. |
@@ -23,6 +24,9 @@ of MPFB 2.0.18 (extensions.blender.org) and the packs `makehuman_system_assets` 
 onlytheghosts), both at static.makehumancommunity.org. `makehuman/` holds only the
 files these two need; for another skin, hairstyle or shape take the file from there. The add-on itself is not needed.
 
+MakeHuman's upper arms come out shorter than the forearms and the hands too long; `limbs` in `cast.py` sets that right. `build`
+there says how much of the relief in `muscle.py` shows. The pictures are laid out by `Map` in `shop.py`, without baking in Cycles.
+
 The clothes are made here. MakeHuman's body comes with a second skin around it; that is cut along hems and
 necklines, stretched over the body (never closer than the thickness of the material), and given edges as thick as the cloth:
 
@@ -34,7 +38,7 @@ necklines, stretched over the body (never closer than the thickness of the mater
 Skin that clothes cover is cut away, and its part of the picture is plain skin colour.
 
 What people and clothes look like was checked against photographs of surfers on Wikimedia Commons (categories Female
-surfers, Male surfers, Wetsuits); no photograph of a real person was used as a model or a texture for these two.
+surfers, Male surfers, Wetsuits), and how they stand and move against footage of surfing at Pipeline; no photograph of a real person was used as a model or a texture for these two.
 
 ## Animating by hand
 
@@ -49,7 +53,7 @@ Running `build.sh` again replaces hand-made changes with what is in `actions.py`
 fitted to each body (`fitted`), so a change there reaches both.
 
 Keep the action names, and keep these meanings: `sit_down`, `duck_dive`, `pop_up`, `crouch` run from
-their first frame (not at all) to their last (completely); `carve_left`, `carve_right`, `pump` and `tube` are
+their first frame (not at all) to their last (completely); `carve_left`, `carve_right`, `pump`, `trim` and `tube` are
 added to the stance as the difference from their own first frame; `fall_off` runs from losing
 balance to meeting the water; `paddle`, `glide`, `sit`, `ride`, `wipeout` (under water) and `tread` loop. Feet in the riding actions belong where the first frame of `crouch` has them.
 

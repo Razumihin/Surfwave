@@ -353,62 +353,77 @@ def picture(name, a, data=False):
     return im
 
 
+def open_sky(o, rays=28, reach=0.10):
+    """At every point of a mesh: share of the space before it that is open for `reach` metres."""
+    p, n, t = coords(o), normals(o), tree(o)
+    k = np.arange(rays) + 0.5
+    z, a = np.sqrt(1 - k / rays), k * 2.399963          # more of them straight ahead, as light counts
+    fan = np.stack([np.cos(a) * np.sqrt(1 - z * z), np.sin(a) * np.sqrt(1 - z * z), z], -1)
+    side = np.cross(n, np.where(np.abs(n[:, :1]) < 0.7, [[1.0, 0, 0]], [[0, 1.0, 0]]))
+    side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-9)
+    d = np.einsum("rk,kvc->vrc", fan, np.stack([side, np.cross(n, side), n]))
+    out, cast = np.ones(len(p), np.float32), t.ray_cast
+    for i, (q, ways) in enumerate(zip((p + n * 0.0012).tolist(), d.tolist())):
+        out[i] = 1 - sum(cast(q, w, reach)[0] is not None for w in ways) / rays
+    return out
+
+
+def spread_out(tri, val, size, margin=10):
+    """What the corners of triangles carry (n, 3, k), laid over the picture they have in it (n, 3, 2: pixels).
+    Gives (size, size, k) and where there is anything, a margin round every piece included."""
+    out, on = np.zeros((size, size, val.shape[2]), np.float32), np.zeros((size, size), bool)
+    lo, hi = np.floor(tri.min(1) - 0.5).astype(int), np.ceil(tri.max(1) - 0.5).astype(int)
+    span, done = (hi - lo).max(1) + 1, np.zeros(len(tri), bool)
+    A, B, C = tri[:, 0], tri[:, 1], tri[:, 2]
+    area = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (B[:, 1] - A[:, 1]) * (C[:, 0] - A[:, 0])
+    side = 4
+    while not done.all():
+        these = np.nonzero(~done & (span <= side))[0]
+        done[these] = True
+        gy, gx = (g.ravel() for g in np.mgrid[:side, :side])
+        for i in np.array_split(these, max(len(these) * side * side // 2000000, 1)):
+            x, y = lo[i, 0, None] + gx, lo[i, 1, None] + gy
+            px, py = x + 0.5, y + 0.5
+            w = np.where(np.abs(area[i]) < 1e-9, 1e-9, area[i])[:, None]
+            f = lambda P, Q: ((Q[i, 0, None] - P[i, 0, None]) * (py - P[i, 1, None]) - (Q[i, 1, None] - P[i, 1, None]) * (px - P[i, 0, None])) / w
+            u, v = f(C, A), f(A, B)
+            r, c = np.nonzero((u >= -1e-4) & (v >= -1e-4) & (u + v <= 1 + 1e-4) & (x >= 0) & (y >= 0) & (x < size) & (y < size))
+            u, v, q = u[r, c, None], v[r, c, None], val[i[r]]
+            out[y[r, c], x[r, c]] = q[:, 0] * (1 - u - v) + q[:, 1] * u + q[:, 2] * v
+            on[y[r, c], x[r, c]] = True
+        side *= 2
+    for _ in range(margin):
+        near = sum(np.roll(on, s, a).astype(np.float32) for a in (0, 1) for s in (-1, 1))
+        new = ~on & (near > 0)
+        total = sum(np.roll(np.where(on[..., None], out, 0), s, a) for a in (0, 1) for s in (-1, 1))
+        out[new] = total[new] / near[new][:, None]
+        on = on | new
+    return out, on
+
+
 class Map:
     """What lies under every texel of a mesh's picture: place, direction, part, light in the folds."""
 
     def __init__(self, o, size, around=()):
-        s = bpy.context.scene
-        s.render.engine = "CYCLES"
-        s.cycles.device, s.cycles.samples = "CPU", 1
-        s.render.bake.use_selected_to_active = False
-        s.render.bake.margin = 10
-        s.world = s.world or bpy.data.worlds.new("w")
-        s.world.light_settings.distance = 0.10
-        hidden = [q for q in s.objects if q not in around and q != o and not q.hide_render]
-        for q in hidden:
-            q.hide_render = True
-        old = list(o.data.materials)
-        m = bpy.data.materials.new("bake")
-        m.use_nodes = True
-        t = m.node_tree
-        t.nodes.clear()
-        out, e, tex = t.nodes.new("ShaderNodeOutputMaterial"), t.nodes.new("ShaderNodeEmission"), t.nodes.new("ShaderNodeTexImage")
-        t.links.new(e.outputs[0], out.inputs[0])
-        t.nodes.active = tex
-        o.data.materials.clear()
-        o.data.materials.append(m)
-        g, at = t.nodes.new("ShaderNodeNewGeometry"), t.nodes.new("ShaderNodeAttribute")
-        add = t.nodes.new("ShaderNodeVectorMath")
-        add.inputs[1].default_value = (3, 3, 3)
-        t.links.new(add.outputs[0], e.inputs[0])
-        at.attribute_name = "part"
-        activate(o)
-
-        def bake(kind, sz=size):
-            im = bpy.data.images.new("b", sz, sz, float_buffer=True)
-            im.colorspace_settings.name = "Non-Color"
-            tex.image = im
-            bpy.ops.object.bake(type=kind)
-            a = pixels(im)[..., :3].copy()
-            bpy.data.images.remove(im)
-            return a
-        t.links.new(g.outputs["Position"], add.inputs[0])
-        self.p = bake("EMIT") - 3
-        t.links.new(g.outputs["Normal"], add.inputs[0])
-        self.n = bake("EMIT") - 3
-        t.links.new(at.outputs["Color"], add.inputs[0])
-        self.part = np.round(bake("EMIT")[..., 0] - 3)
-        self.on = self.p[..., 0] > -2.9
-        self.p[~self.on] = 0
-        s.cycles.samples = 24
-        self.ao = blur(np.kron(bake("AO", size // 2)[..., 0], np.ones((2, 2), np.float32)), 1.2)
-        self.ao[~self.on] = 1
-        for q in hidden:
-            q.hide_render = False
-        o.data.materials.clear()
-        for k in old:
-            o.data.materials.append(k)
-        bpy.data.materials.remove(m)
+        me = o.data
+        me.calc_loop_triangles()
+        n = len(me.loop_triangles)
+        loops, verts = np.empty(n * 3, np.int32), np.empty(n * 3, np.int32)
+        me.loop_triangles.foreach_get("loops", loops)
+        me.loop_triangles.foreach_get("vertices", verts)
+        uv = np.empty(len(me.loops) * 2, np.float32)
+        me.uv_layers.active.data.foreach_get("uv", uv)
+        part = np.zeros(len(me.vertices), np.float32)
+        if "part" in me.attributes:
+            me.attributes["part"].data.foreach_get("value", part)
+        flat = part[verts][:, None]
+        lies = np.concatenate([coords(o)[verts], normals(o)[verts], open_sky(o)[verts][:, None], flat], 1).astype(np.float32)
+        a, on = spread_out(uv.reshape(-1, 2)[loops].reshape(-1, 3, 2) * size, lies.reshape(n, 3, -1), size)
+        self.on = on
+        self.p, self.part = a[..., :3], np.round(a[..., 7])
+        self.n = a[..., 3:6] / np.maximum(np.linalg.norm(a[..., 3:6], axis=-1, keepdims=True), 1e-6)
+        self.ao = blur(np.where(on, a[..., 6], 1), 1.2)
+        self.ao[~on] = 1
         self.du, self.dv = ((np.roll(self.p, -1, a) - np.roll(self.p, 1, a)) / 2 for a in (1, 0))
         self.su, self.sv = (np.linalg.norm(d, axis=-1) for d in (self.du, self.dv))
         ok = self.on & (self.su > 1e-6) & (self.sv > 1e-6)
@@ -445,6 +460,8 @@ def material(name, color, normal=None, orm=None, rough=0.5, spec=0.5, coat=0.0, 
         n = t.nodes.new("ShaderNodeTexImage")
         n.image = im
         return n
+    if alpha and hasattr(m, "blend_method"):
+        m.blend_method = "BLEND"        # Blender 4.0 exports nothing see-through without
     if isinstance(color, tuple):
         b.inputs["Base Color"].default_value = (*color, 1)
     else:

@@ -101,10 +101,34 @@ crawl or flash as the mesh moves. Detail that a mesh drops because it is too wid
   some 13 s. The next wave lifts it up its face. It is worked out from the waves' timing; nothing is stored.
 - The splash is solved in cross-section, so a jet would be drawn out along the crest into a wall. The mesh keeps only the
   body of the splash and the foot of its jets (`burst` in `corner`); `spray.wesl` throws the rest up as bursts of drops
-  and wisps of mist. Thick foam is textured from three sides (`heaps_at`), or its steep faces would smear.
+  and wisps of mist (`mist.wesl`; the board's own spray in `drops.wesl` is made of the same). Thick foam is textured from three sides (`heaps_at`), or its steep faces would smear.
+- Wind off the land tears a veil of water off the crest where the wave stands up and carries it out to sea (`spindrift` in
+  `spray.wesl`); `update_spray` in `water.rs` looks up where the crest is and how hard it is torn.
+- Light goes deep into thick foam, so it is lit by its big billows (`form`), not by facets or creases of the surface.
+- The board's foam trails behind it in threads, along the way it has come (`run`).
 - As the lip lands, the points of the outline take new places within a few rows, which kinks its edge. `corner` averages
   them over a short stretch of the crest (`landing`), and the edge of the lip is torn into fingers (`tip`).
 - Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
+
+- The water is drawn after the board and the surfer, over a picture of them (Bevy's transmission pass) and knowing how
+  far off they are (depth prepass). So it shows what of them is under it, bent by the ripples and fading with depth,
+  mirrors what stands on it (`mirrored_body`), carries their shadow, and froths where it laps at them. All this is worked
+  out only within a few metres of the surfer.
+
+## How the surfer and the board are lit
+
+`rider.wesl` lights them with what lights the water: the painted sky, the sun, the shadows of the clouds, and the sea from
+below. `wet.rs` feeds it and lists what things are made of (`Stuff`).
+
+- Light goes round in skin before it comes out, red the furthest (`bleed`), which softens the edge of the shade. Pores,
+  creases and changes of tone finer than the pictures come from the noise texture.
+- Everything has a film of water with a shine of its own over the shine of what is below: runs and beads on skin and rubber,
+  sheets running to the tail over the glass of the board, beads on the wax. It is wetter near the sea.
+- Hair shines across its strands. It is left out of the depth prepass (`WetMaterial<false>`), as its soft edges would cut
+  holes there.
+- `scenery/board.py` paints the board, half a millimetre to a pixel: resin colours, stringer, glass cloth, wax, foam rubber
+  under the back foot, fin boxes and knocks. `hull` in `rider.rs` lays it on by the distance round from the middle, with the
+  outline and section that the script has too: change them in both.
 
 ## How the sky works
 
@@ -141,6 +165,7 @@ are no outside sources or licences. (Photographs on Wikimedia Commons were looke
 | `buildings.py` | `buildings.bin`, `buildings.png` | 20 models: beach houses, lifeguard tower, fales, church, Icelandic houses, fish works, both lighthouses, a trawler, a canoe. Light, eave shadows and wear are baked in, in the sun of their own place. |
 | `rocks.py` | `rocks.bin` | Lava blocks, boulders and rock shelves in three grades of detail. |
 | `cirrus.py` | `cirrus.png` | Streaks of ice cloud. Runs in plain Python with numpy, scipy and Pillow. |
+| `board.py` | `board.png`, `board_shape.png` | The surfboard: colour; slope, roughness and wax. `python3 scenery/board.py app/game/assets`, with numpy and Pillow; under a minute. |
 | `plants.py` | `plants.png` | Cards showing pictures taken from eight directions, so 45,000 trees cost two triangles each. |
 
 - `world.rs` lays out each coast and places all this; `scenery.rs` loads it. `Place::shore()` is the waterline, which
@@ -156,7 +181,7 @@ are no outside sources or licences. (Photographs on Wikimedia Commons were looke
 - The lighthouses follow the real ones: Hopsnes an orange tower with a red lantern, Hafnarnes at Thorlakshofn a bare
   slab of concrete.
 
-Rebuild (each script takes a list of numbers, so jobs can run side by side; `cargo build` afterwards, as the models
+Rebuild with Blender 5.3.1, on a Mac as written here, elsewhere with its own path to Blender; the graphics card is used if there is one (each script takes a list of numbers, so jobs can run side by side; `cargo build` afterwards, as the models
 are part of the program):
 
     bl() { /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python "$@"; }

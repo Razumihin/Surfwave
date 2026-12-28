@@ -18,6 +18,7 @@ from mathutils import Vector
 import anatomy as an
 import outfits
 import looks
+import muscle
 import rig
 import shop
 
@@ -64,7 +65,10 @@ def cuff(name, body):
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.normals_make_consistent(inside=False)
     bpy.ops.object.mode_set(mode="OBJECT")
-    o.data.set_sharp_from_angle(angle=0.7)
+    if hasattr(o.data, "set_sharp_from_angle"):
+        o.data.set_sharp_from_angle(angle=0.7)
+    else:                               # Blender 4.0
+        o.data.use_auto_smooth, o.data.auto_smooth_angle = True, 0.7
     return o
 
 
@@ -77,6 +81,7 @@ def stage_mesh():
     say("weights")
     body = shop.mesh("Skin", H.v, H.groups["body"], H.uv, names, w)
     shop.finer(body)
+    muscle.shape(body)
     shop.copy(body, "Collider").hide_render = True
     tights = shop.mesh("Tights", H.v, H.groups["helper-tights"], H.uv, names, w)
     tights.hide_render = True

@@ -17,6 +17,7 @@ mod scenery;
 mod sky;
 mod view;
 mod water;
+mod wet;
 mod world;
 
 use bevy::{
@@ -110,7 +111,7 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch, paused: false, camera: if watch { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
         .insert_resource(test)
-        .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
+        .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, wet::WetPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
         .add_systems(Startup, move |mut s: ResMut<Session>| if !watch || menu { menu::open(&mut s) })
         .add_systems(Update, (control::keys, test_run, advance).chain())
         .add_systems(PreUpdate, work_menu.after(bevy::input::InputSystems))

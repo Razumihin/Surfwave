@@ -15,7 +15,10 @@ VIEWS = {"head": [((.55, 1.0, 1.72), (0, 0.02, 1.66), .42), ((0, 1.1, 1.68), (0,
 
 def setup(size):
     s = bpy.context.scene
-    s.render.engine = "BLENDER_EEVEE_NEXT"
+    try:
+        s.render.engine = "BLENDER_EEVEE_NEXT"
+    except TypeError:                   # its name before 4.2 and since 5.0
+        s.render.engine = "BLENDER_EEVEE"
     s.eevee.taa_render_samples = 24
     s.render.resolution_x, s.render.resolution_y = size
     s.view_settings.view_transform = "AgX"
@@ -65,7 +68,8 @@ for w in what:
         rig.data.pose_position = "POSE"
         a = bpy.data.actions[name]
         rig.animation_data.action = a
-        rig.animation_data.action_slot = a.slots[0]
+        if hasattr(a, "slots"):         # since 4.4
+            rig.animation_data.action_slot = a.slots[0]
         lie = name in ("paddle", "glide", "duck_dive", "sit_down", "sit")
         jobs = []
         for p in (at.split(",") if at else ["0", "0.5", "1"]):
