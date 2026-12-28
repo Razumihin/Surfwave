@@ -7,8 +7,8 @@ equations of water, and the board rides on the pressure that water puts on it.
 
 | | |
 |---|---|
-| ![A left on Tutuila, seen from inside the tube](docs/images/tube.jpg)<br>A left on Tutuila, seen from inside the tube | ![In the air off the lip at Waimea](docs/images/air.jpg)<br>In the air off the lip at Waimea |
-| ![A bottom turn at Thorlakshofn, Iceland, in a winter wetsuit](docs/images/iceland.jpg)<br>A bottom turn at Thorlakshofn, Iceland, in a winter wetsuit | ![Carving on a left on Tutuila](docs/images/left.jpg)<br>Carving on a left on Tutuila |
+| ![A left on Tutuila, seen from inside the tube](docs/images/tube.jpg)<br>Inside the tube, Tutuila | ![In the air off the lip at Waimea](docs/images/air.jpg)<br>Off the lip, Waimea Bay |
+| ![A bottom turn at Thorlakshofn, Iceland, in a winter wetsuit](docs/images/iceland.jpg)<br>Winter at Thorlakshofn | ![Carving on a left on Tutuila](docs/images/left.jpg)<br>Carving a left, Tutuila |
 
 All pictures are straight from the game and not retouched; only the text on the screen is turned off in most of them.
 
@@ -131,8 +131,8 @@ land, the light and the water. The places are drawn after the real ones, not mea
 
 | | |
 |---|---|
-| ![The beach at Waimea Bay, Oahu](docs/images/waimea.jpg)<br>The beach at Waimea Bay, Oahu | ![The village church on Tutuila, American Samoa](docs/images/tutuila.jpg)<br>The village church on Tutuila, American Samoa |
-| ![The boulder point at Thorlakshofn, Iceland](docs/images/thorlakshofn.jpg)<br>The boulder point at Thorlakshofn, Iceland | ![Swell on the lava point at Grindavik, Iceland](docs/images/grindavik.jpg)<br>Swell on the lava point at Grindavik, Iceland |
+| ![The beach at Waimea Bay, Oahu](docs/images/waimea.jpg)<br>Waimea Bay, Oahu | ![The village church on Tutuila, American Samoa](docs/images/tutuila.jpg)<br>American Samoa |
+| ![The boulder point at Thorlakshofn, Iceland](docs/images/thorlakshofn.jpg)<br>Thorlakshofn, Iceland | ![Swell on the lava point at Grindavik, Iceland](docs/images/grindavik.jpg)<br>Grindavik, Iceland |
 
 | Place | Swell | Coast |
 |---|---|---|
