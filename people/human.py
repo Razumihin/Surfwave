@@ -57,7 +57,7 @@ def split(value, low, mid, high):
 
 
 class Human:
-    def __init__(self, gender, muscle, weight, height, ideal, race, metres, cup=0.5, firm=0.5, shape=None):
+    def __init__(self, gender, muscle, weight, height, ideal, race, metres, cup=0.5, firm=0.5, shape=None, limbs=None):
         self.v, self.uv, self.groups = read_obj(os.path.join(DATA, "base.obj"))
         self.used = []
         m, w = split(muscle, "minmuscle", "averagemuscle", "maxmuscle"), split(weight, "minweight", "averageweight", "maxweight")
@@ -87,6 +87,36 @@ class Human:
         self.v = (self.v - [0, 0, low]) * metres / (self.v[body, 2].max() - low)
         # middle of the ankles over the origin
         self.v[:, 1] -= self.joint("l-ankle")[1] + 0.015
+        self.proportion(**(limbs or {}))
+
+    def proportion(self, upper=0.0, fore=0.0, hand=1.0, waist=1.0, back=1.0):
+        """What the sliders cannot say: upper and lower arm longer by a share, hands scaled, waist and upper back
+        narrowed or widened. Joints, second skin and all move along."""
+        v, out = self.v, self.v.copy()
+        mid, chest = self.joint("spine-4")[2], self.joint("spine-2")[2]
+        for s, n in ((1, "r"), (-1, "l")):
+            S, E, W = (self.joint(f"{n}-{j}") for j in ("shoulder", "elbow", "hand"))
+            tip = self.joint(f"{n}-finger-3-4")
+            U, F, D = ((b - a) / np.linalg.norm(b - a) for a, b in ((S, E), (E, W), (W, tip)))
+            up, low = np.linalg.norm(E - S), np.linalg.norm(W - E)
+
+            def off(a, b, d, far=0.0):
+                l = np.linalg.norm(b - a) + far
+                t = np.clip((v - a) @ d, 0, l)
+                return np.linalg.norm(v - a - t[:, None] * d, axis=1)
+            near = np.minimum(np.minimum(off(S, E, U), off(E, W, F)), off(W, tip, D, 0.05))
+            arm = (near < 0.125) & (v[:, 0] * s > abs(S[0]) * 0.80) & ((v - S) @ U > 0)
+            # past the armpit, or the chest would come along
+            soft = np.clip((0.122 - near) / 0.040, 0, 1)
+            a = np.clip((v - S) @ U - 0.02, 0, up - 0.02) * arm * soft * soft * (3 - 2 * soft)
+            b = np.clip((v - E) @ F, 0, low) * arm
+            step = np.clip(((v - W) @ F + 0.03) / 0.05, 0, 1)
+            step = step * step * (3 - 2 * step) * (arm & (np.linalg.norm(v - W, axis=1) < 0.30))
+            out += a[:, None] * U * upper * up / (up - 0.02) + b[:, None] * F * fore + ((v - W) * (hand - 1)) * step[:, None]
+            trunk = ~arm & (v[:, 0] * s > 0)
+            bell = lambda z, w: np.exp(-((v[:, 2] - z) / w) ** 2)
+            out[:, 0] += trunk * v[:, 0] * ((waist - 1) * bell(mid + 0.02, 0.085) + (back - 1) * bell(chest + 0.03, 0.075) * (np.abs(v[:, 0]) < abs(S[0])))
+        self.v = out
 
     def add(self, name, k):
         i, d = target(name)

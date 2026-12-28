@@ -1,6 +1,7 @@
 // Spray of the breaking wave: droplets from the splash simulation, replayed at every station
 // along the reef. Each quad picks a place, a droplet track and a moment; nothing is stored.
-import super::sky::haze;
+import super::sky::{haze, overcast};
+import super::mist::{burst, wisp};
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -10,6 +11,8 @@ struct Spray {
     p: vec4<f32>, // tunit, dt, D, strength
     q: vec4<f32>, // reef z0, reef dz, droplets, 100 * segments + rows per segment
     r: vec4<f32>, // where the lip lands (z), length of reef covered, first track row, session time
+    c: vec4<f32>, // z of the first place in `crest`, how far they lie apart, wind out to sea, quads for the spindrift
+    crest: array<vec4<f32>, 48>, // the top of the wave along the reef: x, y, how hard the wind tears at it
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> s: Spray;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> tracks: array<u32>;
@@ -43,6 +46,43 @@ fn point(seg: u32, row: u32, k: u32) -> vec3<f32> { // solver x, y, visibility
     return vec3<f32>(13.0 + f32(v & 0xffffu) / 65535.0 * 22.0, f32((v >> 16u) & 0x3ffu) / 1023.0 * 2.2 - 0.5, f32(v >> 26u) / 63.0);
 }
 
+// The wind off the land meets the wave as it stands up, tears water off its top and carries it back out to sea: a
+// veil over the whole length that is about to break or has just broken.
+fn spindrift(v: vec3<f32>) -> Out {
+    var o: Out;
+    o.corner = v.yz;
+    o.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+    o.alpha = 0.0;
+    let h = hash(vec3<f32>(v.x, 3.0, 17.0));
+    let life = 1.1 + 1.5 * h.y;
+    let turn = s.r.w / life + h.z * 13.0;
+    let age = fract(turn) * life;
+    let g = hash(vec3<f32>(v.x, floor(turn) % 991.0, 23.0));
+    // a different place each time round, wherever the wave is by now
+    let at = g.x * 46.99;
+    let i = u32(at);
+    let c = mix(s.crest[i], s.crest[i + 1u], fract(at));
+    let z = s.c.x + at * s.c.y;
+    // it comes in gusts
+    let gust = smoothstep(0.15, 0.85, 0.5 + 0.30 * sin(z * 0.31 + s.r.w * 0.9) + 0.25 * sin(z * 0.83 - s.r.w * 1.7 + 2.0) + 0.5 * (g.y - 0.5));
+    let force = c.z * gust;
+    if force < 0.01 { return o; }
+    let fine = step(0.30, g.z); // mist, or drops heavy enough to fall back
+    // thrown forward with the crest, then stopped by the wind and carried off with it
+    let slowed = age - (1.0 - exp(-2.6 * age)) / 2.6;
+    let gone = (s.b.x + s.c.z * (0.6 + 0.6 * h.x)) * slowed;
+    let r = hash(vec3<f32>(v.x, floor(turn) % 991.0, 41.0)) - 0.5;
+    let size = mix(0.10 + 0.10 * age, 0.22 + (0.42 + 0.3 * h.x) * age, fine) * sqrt(s.a.y);
+    let rise = (0.5 + 1.3 * g.y) * (1.0 - exp(-1.8 * age)) * mix(0.8, 1.0, fine) - mix(1.6, 0.12, fine) * age * age;
+    let p = vec3<f32>(c.x - gone + r.x * 0.5, c.y + 0.02 + rise * s.a.y + r.y * 0.12, z + r.z * 1.2 + (r.x + 0.2) * age);
+    let eye = normalize(view.world_position.xyz - p);
+    let right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye));
+    o.seed = vec3<f32>(g.xy * 97.0, fine);
+    o.clip = position_world_to_clip(p + right * v.y * size * (1.0 + 0.8 * fine) + cross(eye, right) * v.z * size);
+    o.alpha = force * smoothstep(0.0, 0.12, age) * pow(1.0 - age / life, 1.3) * mix(0.75, 0.10, fine);
+    return o;
+}
+
 @vertex
 fn vertex(@location(0) v: vec3<f32>) -> Out {
     var o: Out;
@@ -50,6 +90,7 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     o.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     o.alpha = 0.0;
     if s.p.w <= 0.0 { return o; }
+    if v.x < s.c.w { return spindrift(v); }
     let h = hash(vec3<f32>(v.x, 11.0, 5.0));
     // quads are fixed to the reef and recycled from the tail end to the front
     let lead = s.r.x + 2.0;
@@ -80,8 +121,8 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     let b = point(u32(seg), u32(f) + 1u, k);
     let d = mix(a, b, fract(f));
     let scale = s.p.z * s.a.y;
-    let puff = step(0.84, g.z); // some are fine mist, the rest little bursts of drops
-    let size = mix(0.07 + 0.17 * h.y * h.y, 0.30 + 0.60 * h.y, puff) * sqrt(s.a.y);
+    let puff = step(0.78, g.z); // some are fine mist, the rest little bursts of drops
+    let size = mix(0.08 + 0.20 * h.y * h.y, 0.45 + 0.85 * h.y, puff) * sqrt(s.a.y);
     var p = vec3<f32>((d.x - s.b.y) * scale + s.b.y * s.p.z + e, d.y * scale, z);
     p += (hash(vec3<f32>(v.x, floor(turn) % 997.0, 2.0)) - 0.5) * vec3<f32>(0.45, 0.30, 0.0);
     // Drops too fine for the simulation are thrown off its splashes: each hops up and over from
@@ -101,39 +142,18 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     p += right * v.y * size + up * v.z * (size + speed * 0.010 * (1.0 - puff));
     o.seed = vec3<f32>(g.xy * 97.0, puff);
     o.clip = position_world_to_clip(p);
-    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.17, puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
+    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.085, puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
     return o;
-}
-fn hash2(p: vec2<f32>) -> vec3<f32> {
-    var q = fract(p.xyx * vec3<f32>(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yxz + 33.33);
-    return fract((q.xxy + q.yzz) * q.zyx);
-}
-fn soft(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - i);
-    return mix(mix(hash2(i).x, hash2(i + vec2<f32>(1.0, 0.0)).x, f.x), mix(hash2(i + vec2<f32>(0.0, 1.0)).x, hash2(i + vec2<f32>(1.0, 1.0)).x, f.x), f.y);
 }
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
-    let round = smoothstep(1.0, 0.3, length(in.corner));
-    let at = in.corner * 2.0 + in.seed.xy; // four drops each way
-    let wide = max(fwidth(in.corner.x), fwidth(in.corner.y)) * 2.0;
+    let wide = max(fwidth(in.corner.x), fwidth(in.corner.y));
     var cover = 0.0;
     if in.seed.z > 0.5 {
-        // mist hangs in wisps
-        let q = in.corner * 1.7 + in.seed.xy;
-        cover = round * smoothstep(0.25, 0.85, 0.65 * soft(q) + 0.35 * soft(q * 2.7));
+        cover = wisp(in.corner, in.seed.xy);
     } else {
-        // a drop in every cell, of all sizes, most of them small
-        let cell = floor(at);
-        let r = hash2(cell);
-        let big = 0.07 + 0.15 * r.z * r.z * r.z;
-        let d = length(at - cell - 0.5 - (r.xy - 0.5) * (1.0 - 2.0 * big));
-        let drop = 1.0 - smoothstep(big - 0.5 * wide, big + 0.5 * wide + 0.03, d);
-        // from far off the drops run together
-        cover = round * mix(drop, 0.26, smoothstep(0.35, 0.9, wide));
+        cover = smoothstep(1.0, 0.4, length(in.corner)) * burst(in.corner, in.seed.xy, 6.0, wide) + 0.10 * wisp(in.corner, in.seed.xy);
     }
-    let lit = 0.94 + 0.10 * in.corner.y;
-    return vec4<f32>(mix(vec3<f32>(0.96, 0.98, 1.0) * lit, haze(), 0.08), in.alpha * cover);
+    let lit = (mix(0.96, 0.90, in.seed.z) + mix(0.08, 0.14, in.seed.z) * in.corner.y) * (1.0 - 0.12 * overcast());
+    return vec4<f32>(mix(vec3<f32>(0.95, 0.98, 1.0) * lit, haze(), 0.10), clamp(in.alpha * cover, 0.0, 1.0));
 }

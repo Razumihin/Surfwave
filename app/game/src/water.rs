@@ -23,7 +23,10 @@ use surfwave_sim::{
 /// Waves on screen at once. They last 128 s and are at least 6 s apart (`Surf::feed`); the outermost
 /// carries the open sea, so none may be left out.
 const SLOTS: usize = 24;
-const DROPS: u32 = 90000;
+const DROPS: u32 = 120000;
+/// How many of them are blown off the crest by the wind, and at how many places along it the wave is looked up.
+const BLOWN: u32 = 34000;
+const PLACES_ALONG: usize = 48;
 /// Metres of reef behind the landing point that carry spray.
 const SPRAY_REACH: f32 = 48.0;
 const LIVE_DROPS: usize = 6000;
@@ -44,6 +47,7 @@ struct WaterParams {
     live: Vec4,
     sea: Vec4,
     bed: Vec4,
+    run: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -123,13 +127,21 @@ struct SkyMaterial {
     air: Vec4,
 }
 
-#[derive(Clone, Default, ShaderType, Debug)]
+#[derive(Clone, ShaderType, Debug)]
 struct SprayParams {
     a: Vec4,
     b: Vec4,
     p: Vec4,
     q: Vec4,
     r: Vec4,
+    c: Vec4,
+    crest: [Vec4; PLACES_ALONG],
+}
+impl Default for SprayParams {
+    fn default() -> Self {
+        let z = Vec4::ZERO;
+        Self { a: z, b: z, p: z, q: z, r: z, c: z, crest: [z; PLACES_ALONG] }
+    }
 }
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct SprayMaterial {
@@ -170,7 +182,27 @@ macro_rules! material {
         }
     };
 }
-material!(WaterMaterial, "shaders/water.wesl".into(), "shaders/water.wesl", AlphaMode::Opaque);
+/// Drawn after everything that can stand in it, of which it shows what lies under water.
+impl Material for WaterMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "shaders/water.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "shaders/water.wesl".into()
+    }
+    fn reads_view_transmission_texture(&self) -> bool {
+        true
+    }
+    fn enable_prepass() -> bool {
+        false
+    }
+    fn enable_shadows() -> bool {
+        false
+    }
+    fn specialize(_: &MaterialPipeline, d: &mut RenderPipelineDescriptor, _: &MeshVertexBufferLayoutRef, _: MaterialPipelineKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
+        double_sided(d)
+    }
+}
 /// Drawn after everything solid, so that no cloud is marched through behind the sea or the land, but before the spray.
 impl Material for SkyMaterial {
     fn fragment_shader() -> ShaderRef {
@@ -214,7 +246,7 @@ struct LipSpray;
 
 /// Keeps imported-only shader modules loaded.
 #[derive(Resource)]
-struct SharedShaders(#[expect(dead_code)] [Handle<Shader>; 4]);
+struct SharedShaders(#[expect(dead_code)] [Handle<Shader>; 5]);
 
 pub struct WaterPlugin;
 impl Plugin for WaterPlugin {
@@ -271,7 +303,7 @@ fn setup(
     heaven: Res<Sky>,
     assets: Res<AssetServer>,
 ) {
-    commands.insert_resource(SharedShaders(["shaders/sky.wesl", "shaders/clouds.wesl", "shaders/cumulus.wesl", "shaders/air.wesl"].map(|p| assets.load(p))));
+    commands.insert_resource(SharedShaders(["shaders/sky.wesl", "shaders/clouds.wesl", "shaders/cumulus.wesl", "shaders/air.wesl", "shaders/mist.wesl"].map(|p| assets.load(p))));
     let reef = &s.surf.reef;
     let noise = heaven.noise.clone();
     let live = Live {
@@ -345,8 +377,13 @@ fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
     }
 }
 
-fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterMaterial>, &mut Visibility)>, mut mesh: Single<&mut Visibility, (With<OwnMesh>, Without<Slot>)>, mut mats: ResMut<Assets<WaterMaterial>>) {
+fn update_water(s: Res<Session>, time: Res<Time>, mut gone: Local<f32>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterMaterial>, &mut Visibility)>, mut mesh: Single<&mut Visibility, (With<OwnMesh>, Without<Slot>)>, mut mats: ResMut<Assets<WaterMaterial>>) {
     let (surf, reef) = (&s.surf, &s.surf.reef);
+    // which way the board runs over the live water, down the face and along the reef, and how far it has come
+    let b = &surf.surfer;
+    let (n, f) = (b.normal.as_vec3(), b.fwd.as_vec3());
+    let track = vec2(f.dot(vec3(n.y, -n.x, 0.0)), f.z).normalize_or(Vec2::Y);
+    *gone = (*gone + b.speed_water as f32 * time.delta_secs()) % 1000.0;
     // slot 0, the finely meshed one with live water, is the wave under the surfer
     let mine = surf.surfer.wave;
     let own = surf.water.wide();
@@ -371,7 +408,8 @@ fn update_water(s: Res<Session>, mut slots: Query<(&Slot, &MeshMaterial3d<WaterM
             p: vec4(surf.surfer.pos.x as f32, shift as f32, reef.tunit as f32, reef.dt as f32),
             q: vec4(reef.vert as f32, reef.n as f32, reef.rows as f32, D as f32),
             r: vec4(Z0 as f32, DZ as f32, surf.surfer.pos.z as f32, surf.t as f32),
-            bed: vec4(reef.toe as f32, 0.65 / reef.slope as f32, if reef.kind.shore.is_empty() { 0.16 } else { 0.06 }, 0.0),
+            bed: vec4(reef.toe as f32, 0.65 / reef.slope as f32, if reef.kind.shore.is_empty() { 0.16 } else { 0.06 }, if surf.surfer.fall.is_some() { 1.0 } else { surf.surfer.speed_water as f32 }),
+            run: vec4(track.x, track.y, *gone, 0.0),
             sea: vec4(PLACES[s.place].sea[0], PLACES[s.place].sea[1], PLACES[s.place].sea[2], (slot.0 == 0 && own) as u8 as f32),
             // only the ridden wave carries live water
             live: if slot.0 == 0 { vec4(surf.water.row0 as f32 * H, H, N as f32, SPAN as f32) } else { Vec4::ZERO },
@@ -409,6 +447,16 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
     let f = found.unwrap_or(&surf.focus);
     let l = &reef.layers[f.layer];
     let z = landing(f);
+    // the top of the wave from well ahead of the break to where it has long come down
+    let (first, apart) = (z - 75.0, 110.0 / (PLACES_ALONG - 1) as f64);
+    let crest = std::array::from_fn(|i| {
+        let z = first + i as f64 * apart;
+        let x = reef.crest_x(f, z, surf.t);
+        // seconds since it stood upright here
+        let since = surf.t - f.t - reef.delay(f, z);
+        let torn = smoothstep(-2.4, 0.2, since) * (1.0 - smoothstep(1.2, 5.0, since)) * smoothstep(1.0, 2.6, f.h);
+        vec4(x as f32, reef.height(f, x, z, surf.t) as f32, torn as f32, 0.0)
+    });
     if let Some(mut m) = mats.get_mut(&q.0) {
         m.params = SprayParams {
             a: vec4(f.layer as f32, f.s as f32, (f.t - surf.t) as f32, f.p as f32),
@@ -416,6 +464,8 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
             p: vec4(reef.tunit as f32, reef.dt as f32, D as f32, on as u8 as f32),
             q: vec4(Z0 as f32, DZ as f32, reef.track_count as f32, (reef.segments * 100 + reef.segment_rows) as f32),
             r: vec4(z as f32, SPRAY_REACH, l.tracks_from as f32, surf.t as f32),
+            c: vec4(first as f32, apart as f32, 5.0, BLOWN as f32),
+            crest,
         };
     }
 }

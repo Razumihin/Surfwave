@@ -1,8 +1,9 @@
 // The sea. One mesh per wave; neighbouring waves share a seam halfway between their crests.
 // surf() mirrors Reef::profile in the sim crate, but for raggedness finer than the mesh.
 import super::sky::{sky, sun_dir, SUN_COLOR, haze, overcast, sunlit, distance_colour};
-import bevy_pbr::render::view_transformations::position_world_to_clip;
-import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::view_transformations::{position_world_to_clip, position_world_to_ndc, position_world_to_view, direction_world_to_view, depth_ndc_to_view_z, ndc_to_uv};
+import bevy_pbr::render::mesh_view_bindings::{view, depth_prepass_texture, view_transmission_texture, view_transmission_sampler};
+import bevy_pbr::render::shadows::fetch_directional_shadow;
 
 struct WaveInfo {
     a: vec4<f32>, // library layer (-1 = none), scale, break time from now, along-reef slowness
@@ -17,7 +18,8 @@ struct Water {
     r: vec4<f32>,                // reef z0, reef dz, surfer z, session time
     live: vec4<f32>,             // live water: z of row 0, cell size, cells per side (0 = off), arc stride
     sea: vec4<f32>,              // share of coral on the lagoon floor, reach of the sea shoreward, 1 for cold green water over dark rock, 1 when the live water has a mesh of its own
-    bed: vec4<f32>,              // where the reef's slope starts and how long it is, in depths; slope further out
+    bed: vec4<f32>,              // where the reef's slope starts and how long it is, in depths; slope further out; speed of the board through the water
+    run: vec4<f32>,              // on the live water: which way the board points (column, row), and how far it has come, m
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> w: Water;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> points: array<vec4<f32>>; // x, y, u, v
@@ -464,6 +466,44 @@ fn heaps_at(p: vec3<f32>, side: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> vec2
     return o;
 }
 
+// The board and whoever surfs are drawn before the water: how far off (along the view) what is seen at a pixel
+// is, and its colour. Where only part of a pixel is covered, the colour is that part's.
+fn solid(at: vec2<f32>) -> f32 {
+    let q = vec2<i32>(clamp(at, vec2<f32>(0.0), view.viewport.zw - 1.0));
+    let d = textureLoad(depth_prepass_texture, q, 0);
+    return select(1e6, -depth_ndc_to_view_z(d), d > 0.0);
+}
+fn seen_at(at: vec2<f32>) -> vec4<f32> {
+    let p = clamp(at - 0.5, vec2<f32>(0.0), view.viewport.zw - 2.0);
+    let f = fract(p);
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let o = vec2<i32>(i & 1, i >> 1u);
+        let q = vec2<i32>(p) + o;
+        var share = 0.0;
+        for (var k = 0; k < 4; k++) { share += 0.25 * step(1e-7, textureLoad(depth_prepass_texture, q, k)); }
+        let near = mix(1.0 - f, f, vec2<f32>(o));
+        sum += near.x * near.y * vec4<f32>(textureLoad(view_transmission_texture, q, 0).rgb, share);
+    }
+    return vec4<f32>(sum.rgb / max(sum.w, 0.05), sum.w);
+}
+// What of them the water mirrors along R; w is 1 where it meets something.
+fn mirrored_body(from_: vec3<f32>, R: vec3<f32>) -> vec4<f32> {
+    var s = 0.05;
+    for (var i = 0; i < 15; i++) {
+        let ndc = position_world_to_ndc(from_ + R * s);
+        if any(abs(ndc.xy) > vec2<f32>(1.0)) || ndc.z <= 0.0 { break; }
+        let at = ndc_to_uv(ndc.xy) * view.viewport.zw;
+        let past = -depth_ndc_to_view_z(ndc.z) - solid(at);
+        if past > 0.0 && past < 0.10 + 0.30 * s {
+            let c = seen_at(at);
+            return vec4<f32>(c.rgb, c.w * (1.0 - smoothstep(0.7, 1.6, s)));
+        }
+        s *= 1.27;
+    }
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
     let time = w.r.w;
@@ -507,7 +547,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let pc = drift_pattern(g, in.uv.y, rises, foamy, close);
     let r1 = pa.r1 + pb.r1 + pc.r1;
     let r2 = pa.r2 + pb.r2 + pc.r2;
-    let d = (r1 * 0.20 + r2 * 0.14) * gust * (1.0 - 0.5 * lip) / (1.0 + dist * 0.005); // the falling sheet is smooth
+    // the falling sheet is smooth, and a wind off the land leaves the steep face silky
+    let d = (r1 * 0.155 + r2 * 0.12) * gust * (1.0 - 0.5 * lip) * (1.0 - 0.40 * smoothstep(0.05, 0.6, in.sea.w)) / (1.0 + dist * 0.005);
     let chop = chop_at(in.world.xz, foot);
     n = normalize(n - vec3<f32>(chop.x, 0.0, chop.y) * calm);
     n = normalize(n - T * d.x - B * d.y);
@@ -530,10 +571,21 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     // from far off a pixel holds many cells of foam: then it shows how much of it they cover
     let blur = 0.30 * smoothstep(0.08, 0.8, foot) * (1.0 - smoothstep(0.55, 0.9, thick));
     var foam = smoothstep(0.75 - thick - blur, 1.05 - thick * 0.9 + blur, ns + 0.05) * smoothstep(0.01, 0.06, thick);
+    if foam > 0.02 && foam < 0.98 && dist < 70.0 {
+        // seen from near, its edge is a crowd of bubbles
+        let q = in.uv * trust + vec2<f32>(f.near, in.uv.y) * (1.0 - trust);
+        let grain = 0.6 * tex(q * 3.1).g + 0.4 * tex(q * 7.3).g;
+        foam = mix(foam, smoothstep(0.30, 0.80, foam + (grain - 0.42) * 0.9), 0.75 * (1.0 - smoothstep(30.0, 70.0, dist)));
+    }
     if live_foam > 0.01 {
-        // broken into bubbles at the water's own scale
+        // The board draws its foam out behind it into a fan of threads, which come apart into bubbles as they age.
         let fine = pa.fine + pb.fine + pc.fine;
-        foam = max(foam, 0.92 * smoothstep(1.0 - live_foam * 0.75, 1.28 - live_foam * 0.62, fine + 0.22));
+        let m = (in.live.xy - 0.5 * w.live.z) * w.live.y;
+        let q = vec2<f32>(dot(m, w.run.xy) + w.run.z, dot(m, vec2<f32>(-w.run.y, w.run.x)));
+        let threads = 0.42 * tex(q * vec2<f32>(0.10, 1.15)).r + 0.33 * tex(q * vec2<f32>(0.21, 2.9) + 0.31).r + 0.25 * (1.0 - tex(q * vec2<f32>(0.5, 3.3) + 0.7).g);
+        let fresh = smoothstep(0.15, 0.75, live_foam);
+        let body_ = mix(fine + 0.12, threads * 0.75 + fine * 0.40, 0.35 + 0.45 * fresh);
+        foam = max(foam, (0.42 + 0.45 * fresh) * smoothstep(1.00 - live_foam * 0.50, 1.26 - live_foam * 0.38, body_ + 0.25));
     }
     // little waves run up the sand one after another and leave lace behind them
     let off = shore(in.world.z) - in.world.x;
@@ -547,8 +599,34 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         foam = max(foam, 0.95 * smoothstep(1.0 - wash, 1.25 - wash * 0.7, ns + 0.28));
     }
 
+    // The board and whoever surfs stand in this water: they throw their shadow on it, it shows what of them is
+    // under it, bent by its ripples, and it froths where it laps at them.
+    let off_surfer = distance(in.world.xz, vec2<f32>(w.p.x, w.r.z));
+    let at_hand = 1.0 - smoothstep(5.0, 8.0, off_surfer);
+    let eye_z = -position_world_to_view(in.world).z;
+    var shaded = 1.0;
+    var below = -1.0; // m of water before what is seen through it
+    var sunk = vec4<f32>(0.0);
+    if at_hand > 0.0 {
+        shaded = mix(1.0, fetch_directional_shadow(0u, vec4<f32>(in.world, 1.0), normalize(in.normal), -eye_z, in.clip.xy), at_hand);
+        let slant = dist / eye_z;
+        let straight = (solid(in.clip.xy) - eye_z) * slant;
+        let tilt = direction_world_to_view(n - normalize(in.normal)).xy * vec2<f32>(1.0, -1.0);
+        var bent = in.clip.xy + tilt * clamp(straight, 0.0, 0.5) * 0.45 / eye_z * 0.5 * view.viewport.w * view.clip_from_view[1][1];
+        below = (solid(bent) - eye_z) * slant;
+        if below < 0.004 { // what is there stands before the water
+            below = straight;
+            bent = in.clip.xy;
+        }
+        if below > 0.0 && below < 5.0 { sunk = seen_at(bent); } else { below = -1.0; }
+        if straight > 0.0 && straight < 0.5 {
+            let going = smoothstep(0.5, 5.0, w.bed.w);
+            let fringe = 1.0 - smoothstep(0.0, mix(0.03, 0.085, going), straight - 0.05 * (ns - 0.4));
+            foam = max(foam, mix(0.10, 0.62, going) * smoothstep(0.95 - 0.55 * fringe, 1.30 - 0.55 * fringe, ns * 0.5 + (pa.fine + pb.fine + pc.fine) * 0.5 + 0.38 * fringe + 0.12) * smoothstep(0.0, 0.15, fringe));
+        }
+    }
     // shadows of the clouds
-    let lit_by_sun = sunlit(in.world, inner, tiled);
+    let lit_by_sun = sunlit(in.world, inner, tiled) * shaded;
     // coral seen through clear Pacific water
     let bp = in.world.xz + d * h * 1.2 - V.xz / max(V.y, 0.35) * h * 0.4;
     let spur = tex(vec2<f32>(bp.x * 0.006, bp.y * 0.045)).r;
@@ -573,6 +651,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     // ripples focus the light that comes up through them
     body *= clamp(1.0 + 0.9 * dot(d, sunward), 0.8, 1.35);
 
+    if below > 0.0 {
+        let clear = exp(-mix(vec3<f32>(1.90, 0.95, 0.90), vec3<f32>(2.6, 1.9, 1.9), cold) * below) * (1.0 - 0.75 * milk) * at_hand * sunk.w;
+        body = mix(body, sunk.rgb * vec3<f32>(0.80, 0.95, 0.95), clear);
+    }
+
     // mirror of the sky; reflections that point down see water instead
     var R = reflect(-V, n);
     let up = smoothstep(-0.25, 0.08, R.y);
@@ -582,6 +665,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     // under the lip only the open end of the tube is bright
     mirror = mix(mirror, body * 1.1, lip * (1.0 - smoothstep(0.45, 0.85, R.z * sign(in.world.z - PEAK))));
     mirror = mix(body * 0.9, mirror, up);
+    if off_surfer < 4.5 {
+        // ripples smaller than a pixel at that distance only blur them
+        let other = mirrored_body(in.world, reflect(-V, normalize(mix(n, normalize(in.normal), 0.55))));
+        mirror = mix(mirror, other.rgb, other.w * (1.0 - smoothstep(3.5, 4.5, off_surfer)));
+    }
     // Fresnel over rough water after Bruneton et al. 2010
     let fres = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 5.0 * exp(-2.69 * rough)) / (1.0 + 22.7 * pow(rough, 1.5));
     var col = mix(body, min(mirror, vec3<f32>(6.0)), fres);
@@ -604,15 +692,16 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
             solid = mix(heaps_at(in.world - go * (turn - 0.5), side, px, py), heaps_at(in.world - go * (fract(turn + 0.5) - 0.5), side, px, py), late)
                   * vec2<f32>(1.0 / sqrt(late * late + (1.0 - late) * (1.0 - late)), 1.0); // two copies together are flatter than one
         }
-        let hollow = deep_foam * (1.0 - smoothstep(0.34, 0.56, solid.y));
-        let fn_ = normalize(n - (T * (r1.x + r2.x) + B * (r1.y + r2.y)) * 0.22 * (1.0 - 0.6 * deep_foam));
-        let relief = mix(pa.relief + pb.relief + pc.relief, 1.35 * solid.x, deep_foam);
-        let heaps = mix(0.78 + 0.32 * smoothstep(0.25, 0.8, ns), 0.72 + 0.42 * smoothstep(0.34, 0.66, solid.y), deep_foam);
+        let hollow = 0.45 * deep_foam * (1.0 - smoothstep(0.30, 0.62, solid.y));
+        // light goes so far inside it that facets and creases of the surface do not show, only its billows
+        let fn_ = normalize(mix(n - (T * (r1.x + r2.x) + B * (r1.y + r2.y)) * 0.22, normalize(in.form) + vec3<f32>(0.0, 0.35, 0.0), 0.78 * deep_foam));
+        let relief = mix(pa.relief + pb.relief + pc.relief, 0.95 * solid.x, deep_foam);
+        let heaps = mix(0.78 + 0.32 * smoothstep(0.25, 0.8, ns), 0.82 + 0.30 * smoothstep(0.30, 0.70, solid.y), deep_foam);
         let sunny = clamp((dot(fn_, sun_dir()) + 0.25) / 1.25 + 1.1 * relief, 0.0, 1.2);
         // light scatters about inside thick foam, and comes through where it is thin
-        let sun = max(mix(sunny, 0.62, 0.35 * deep_foam), 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast()) * lit_by_sun;
+        let sun = max(mix(sunny, 0.74, 0.35 * deep_foam), 0.45 * clamp(in.sea.w, 0.0, 1.0) * deep_foam) * (1.0 - 0.45 * overcast()) * lit_by_sun;
         let shade = mix(haze(), vec3<f32>(0.62, 0.70, 0.76), 0.55) * (0.80 + 0.20 * fn_.y);
-        let white = 0.94 * (shade * 0.72 * heaps * (1.0 - 0.38 * hollow) + SUN_COLOR * 0.66 * sun * (1.0 - 0.25 * hollow));
+        let white = mix(vec3<f32>(0.94), vec3<f32>(0.90, 0.945, 0.96), deep_foam) * (shade * 0.72 * heaps * (1.0 - 0.38 * hollow) + SUN_COLOR * 0.66 * sun * (1.0 - 0.25 * hollow));
         // under the lip foam gets its light through green water
         let lit = mix(white, mix(vec3<f32>(0.42, 0.80, 0.78), vec3<f32>(0.52, 0.63, 0.66), cold) * (0.75 + 0.35 * heaps + 1.5 * relief) * through, lip * 0.8);
         col = mix(col, lit, clamp(foam, 0.0, 1.0));

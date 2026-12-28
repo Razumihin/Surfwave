@@ -113,7 +113,6 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((MaterialPlugin::<LandMaterial>::default(), MaterialPlugin::<PlantMaterial>::default()))
             .insert_resource(DirectionalLightShadowMap { size: 2048 })
-            .insert_resource(GlobalAmbientLight { color: Color::srgb(0.65, 0.8, 1.0), brightness: 420.0, ..default() })
             .add_systems(Startup, setup)
             .add_systems(Update, wind.after(crate::advance));
     }

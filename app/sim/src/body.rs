@@ -136,6 +136,8 @@ pub struct Feel {
     pub tube: f32,
     /// 1 = steady, 0 = about to fall.
     pub balance: f32,
+    /// 0 = slow, 1 = as fast as it gets.
+    pub rush: f32,
     pub time: f32,
 }
 
@@ -156,6 +158,7 @@ impl Feel {
             spring: (-s.crouch.v / 3.5).clamp(0.0, 1.0) as f32,
             tube: (smoothstep(1.2, -0.8, s.ahead) * smoothstep(1.3, 2.0, s.wave.h)) as f32,
             balance: s.balance.clamp(0.0, 1.0) as f32,
+            rush: smoothstep(7.5, 11.0, s.speed_water) as f32,
             time: s.time as f32,
         }
     }
@@ -203,8 +206,11 @@ fn riding(m: &Figure, f: &Feel) -> Frame {
         out.add(&c.at(0.0), &c.at(place), amount);
     };
     let idle = r.clip("ride");
-    out.add(&idle.at(0.0), &idle.round(f.time / idle.seconds()), 1.0);
     let hard = (f.turn.abs() * 1.3).min(1.0);
+    // the arms work for balance while the line is held, less in a turn or tucked in
+    let free = (1.0 - 0.6 * hard) * (1.0 - 0.5 * f.tube);
+    out.add(&idle.at(0.0), &idle.round(f.time / idle.seconds()), free);
+    over(&mut out, "trim", 1.0, 0.75 * f.rush * (1.0 - hard) * (1.0 - f.tube) * (1.0 - f.spring));
     over(&mut out, if f.turn > 0.0 { "carve_left" } else { "carve_right" }, hard, 1.0);
     over(&mut out, "pump", 1.0, f.spring);
     over(&mut out, "tube", 1.0, f.tube * (1.0 - 0.7 * hard));
@@ -212,6 +218,12 @@ fn riding(m: &Figure, f: &Feel) -> Frame {
     let lead = (f.intent - f.turn).clamp(-1.0, 1.0);
     swivel(m, &mut out, CHEST, 0.28 * lead);
     swivel(m, &mut out, HEAD, 0.40 * lead);
+    // every so often a look over the shoulder at what the lip is doing
+    let round = (f.time as f64 + 4.0) % 9.5;
+    let look = (smoothstep(7.0, 7.35, round) * (1.0 - smoothstep(8.0, 8.4, round))) as f32 * (1.0 - hard) * (1.0 - f.tube);
+    swivel(m, &mut out, CHEST, -0.22 * look);
+    swivel(m, &mut out, NECK, -0.35 * look);
+    swivel(m, &mut out, HEAD, -0.60 * look);
     // weight over the front or the back foot
     out.hips.z -= 0.10 * f.weight;
     // arms fly up when the balance goes
@@ -533,7 +545,7 @@ mod tests {
         for (n, m) in (0..4000).flat_map(|n| [0, 1].map(|w| (n, figure(w)))) {
             let r = |k: u32| ((n as f32 * 0.618_034 * (k as f32 + 1.0) * 1.37) % 1.0) * 2.0 - 1.0;
             let half = |k: u32| 0.5 + 0.5 * r(k);
-            let f = Feel { up: vec3(0.7 * r(0), 1.0, 0.25 * r(1)).normalize(), crouch: half(2), turn: r(3), intent: r(6), weight: r(4), spring: half(7), tube: half(8), balance: half(5), time: n as f32 * 0.1 };
+            let f = Feel { up: vec3(0.7 * r(0), 1.0, 0.25 * r(1)).normalize(), crouch: half(2), turn: r(3), intent: r(6), weight: r(4), spring: half(7), tube: half(8), balance: half(5), rush: half(9), time: n as f32 * 0.1 };
             let p = balance(m, &f, &riding(m, &f));
             whole(m, &p, "riding");
             for k in 0..2 {
@@ -562,7 +574,7 @@ mod tests {
     fn fingers_never_cross() {
         for m in [figure(0), figure(1)] {
             let r = &m.rig;
-            for name in ["paddle", "glide", "sit_down", "sit", "duck_dive", "pop_up", "ride", "crouch", "carve_left", "carve_right", "pump", "tube", "fall_off", "wipeout", "tread"] {
+            for name in ["paddle", "glide", "sit_down", "sit", "duck_dive", "pop_up", "ride", "crouch", "carve_left", "carve_right", "pump", "trim", "tube", "fall_off", "wipeout", "tread"] {
                 for n in 0..=8 {
                     let f = r.clip(name).at(n as f32 / 8.0);
                     let body = Body { small: f.turn.clone(), ..Body::new(m, unfold(m, &f)) };

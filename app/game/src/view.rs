@@ -2,9 +2,9 @@
 use crate::{Mode, Session, control, lens::Lens, place::{PLACES, Style}};
 use bevy::{
     camera::Hdr,
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-    pbr::{DistanceFog, FogFalloff},
+    pbr::{DistanceFog, FogFalloff, ScreenSpaceTransmission},
     post_process::bloom::Bloom,
     prelude::*,
 };
@@ -67,6 +67,8 @@ fn setup(mut commands: Commands) {
         Camera3d::default(),
         Hdr,
         Msaa::Sample4,
+        // the water is drawn over a picture of what stands in it, and knows how far below that is
+        (DepthPrepass, ScreenSpaceTransmission { steps: 1, ..default() }),
         Tonemapping::AcesFitted,
         ColorGrading { global: ColorGradingGlobal { exposure: 0.75, ..default() }, ..default() },
         Bloom { intensity: 0.06, ..Bloom::NATURAL },

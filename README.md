@@ -86,11 +86,11 @@ into one. The swells are a snapshot; `python3 data/fetch_buoys.py` fetches the l
 | `data/` | Fetches the buoy spectra. |
 | `solver/` | C++ solvers for the breaking waves, the script that bakes their output, and the painter of the far mountains. |
 | `people/` | Blender: the two surfers, their clothes, rig and animations. [README](people/README.md) |
-| `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game; the high clouds. |
+| `scenery/` | Blender: ground, rocks, buildings and plants, modelled by scripts and baked for the game; the high clouds; the paint of the surfboard. |
 | `godot/` | The original prototype, kept as the reference for the port. |
 
 [How it works](docs/how-it-works.md) explains the water, the surfer, the reefs and the land, how to rebuild each part,
-and the known limits. Rebuilding needs macOS with Blender 4.5 as written; playing needs neither.
+and the known limits. Rebuilding needs Blender (5.3.1; anything from 4.0 on makes the surfers), for the waves a C++ compiler; playing needs neither.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 //! The surfers and surfboard on screen: the people made in Blender (`people/`), board with fins, leash.
-use crate::{Session, place::{PLACES, Style}};
+use crate::{Session, place::{PLACES, Style}, scenery::picture, sky::Sky, wet::{Deck, Stuff, Wet, WetMaterial}};
 use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
@@ -52,75 +52,91 @@ fn rocker(t: f32) -> f32 {
     0.125 * ((t - 0.42) / 0.58).max(0.0).powf(2.6) + 0.045 * ((0.42 - t) / 0.42).max(0.0).powf(2.2)
 }
 
-fn mesh(p: Vec<[f32; 3]>, c: Vec<[f32; 4]>, i: Vec<u32>) -> Mesh {
+/// Metres of girth that each half of the board's picture covers (scenery/board.py).
+const GIRTH: f32 = 0.60;
+
+fn mesh(p: Vec<[f32; 3]>, n: Vec<[f32; 3]>, uv: Vec<[f32; 2]>, i: Vec<u32>) -> Mesh {
+    let tangents = vec![[1.0, 0.0, 0.0, 1.0]; p.len()];
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, c)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, tangents)
         .with_inserted_indices(Indices::U32(i))
-        .with_computed_smooth_normals()
 }
 
+/// Point `a` of the way round the board at `t`: superellipse section with a flat bottom, domed deck, rails tucked low.
+fn section(t: f32, a: f32) -> Vec3 {
+    let half = outline(t).max(0.008);
+    let foil = THICK * (1.0 - (2.0 * t - 0.95).abs().powf(3.2)).max(0.10).powf(0.55);
+    let (s, co) = a.sin_cos();
+    let x = co.signum() * co.abs().powf(0.62) * half;
+    let y = if s > 0.0 { 0.35 + 0.65 * s.powf(0.75) } else { 0.35 - 0.35 * s.abs().powf(0.45) };
+    vec3(x, rocker(t) + y * foil, (0.5 - t) * LENGTH)
+}
+
+/// Deck and bottom, each with its half of the picture, laid on by the distance round from the middle.
 fn hull() -> Mesh {
-    const NT: usize = 90;
-    const NS: usize = 40;
-    let (mut p, mut c, mut ix) = (vec![], vec![], vec![]);
-    for i in 0..=NT {
-        // finer toward the ends
-        let t = 0.5 - 0.5 * (i as f32 / NT as f32 * std::f32::consts::PI).cos();
-        let half = outline(t).max(0.008);
-        let foil = THICK * (1.0 - (2.0 * t - 0.95).abs().powf(3.2)).max(0.10).powf(0.55);
-        for k in 0..NS {
-            let a = k as f32 / NS as f32 * std::f32::consts::TAU;
-            // superellipse section: flat bottom, domed deck, rails tucked low
-            let (s, co) = a.sin_cos();
-            let x = co.signum() * co.abs().powf(0.62) * half;
-            let y = if s > 0.0 { 0.35 + 0.65 * s.powf(0.75) } else { 0.35 - 0.35 * s.abs().powf(0.45) };
-            let z = (0.5 - t) * LENGTH;
-            p.push([x, rocker(t) + y * foil, z]);
-            let on_deck = s > 0.12;
-            let u = x / half;
-            let col = if on_deck && t < 0.215 && t > 0.03 && u.abs() < 0.82 {
-                // traction pad
-                let groove = ((z * 140.0).sin() > 0.86) || x.abs() < 0.003;
-                if groove { [0.05, 0.05, 0.055] } else { [0.018, 0.019, 0.022] }
-            } else if x.abs() < 0.004 && on_deck {
-                [0.30, 0.19, 0.09] // stringer
-            } else if t > 0.70 && ((t - 0.74).abs() < 0.012 || (t - 0.775).abs() < 0.005) {
-                [0.75, 0.10, 0.03]
-            } else if t > 0.79 {
-                [0.03, 0.22, 0.30]
-            } else {
-                [0.80, 0.78, 0.71]
-            };
-            c.push([col[0], col[1], col[2], 1.0]);
+    use std::f32::consts::PI;
+    const NT: usize = 160;
+    const NS: usize = 40; // from rail to rail
+    let (mut p, mut n, mut uv, mut ix) = (vec![], vec![], vec![], vec![]);
+    let w = NS as u32 + 1;
+    for under in [false, true] {
+        let first = p.len() as u32;
+        for i in 0..=NT {
+            // finer toward the ends
+            let t = 0.5 - 0.5 * (i as f32 / NT as f32 * PI).cos();
+            // from the right rail over the deck, or from the left one under the bottom
+            let turn = |k: f32| PI * (k / NS as f32 + under as u8 as f32);
+            let ring: Vec<Vec3> = (0..=NS).map(|k| section(t, turn(k as f32))).collect();
+            let mut round = vec![0.0; NS + 1];
+            for k in 1..=NS {
+                round[k] = round[k - 1] + ring[k].distance(ring[k - 1]);
+            }
+            let middle = round[NS / 2];
+            for k in 0..=NS {
+                p.push(ring[k].to_array());
+                uv.push([t, if under { 0.75 } else { 0.25 } + (middle - round[k]) / GIRTH * 0.5]);
+                // across and along the surface, the same from both sides of the rail
+                let d = 0.35;
+                let across = section(t, turn(k as f32 + d)) - section(t, turn(k as f32 - d));
+                let (t0, t1) = ((t - 0.003).max(0.0), (t + 0.003).min(1.0));
+                let along = section(t1, turn(k as f32)) - section(t0, turn(k as f32));
+                // the ends are rounded off
+                let end = (1.0 - t / 0.010).max(0.0) - (1.0 - (1.0 - t) / 0.010).max(0.0);
+                n.push((along.cross(across).normalize_or(Vec3::Y) + Vec3::Z * 1.2 * end).normalize().to_array());
+            }
         }
-    }
-    let n = NS as u32;
-    for i in 0..NT as u32 {
-        for k in 0..n {
-            let (a, b) = (i * n + k, i * n + (k + 1) % n);
-            ix.extend([a, a + n, b, b, a + n, b + n]);
+        for i in 0..NT as u32 {
+            for k in 0..NS as u32 {
+                let a = first + i * w + k;
+                ix.extend([a, a + w, a + 1, a + 1, a + w, a + w + 1]);
+            }
         }
     }
     // close the tail and nose
-    for (row, flip) in [(0, false), (NT as u32, true)] {
-        let ring: Vec<Vec3> = (0..NS).map(|k| p[row as usize * NS + k].into()).collect();
-        let hub = p.len() as u32;
-        p.push((ring.iter().sum::<Vec3>() / NS as f32).into());
-        c.push(c[row as usize * NS]);
-        for k in 0..n {
-            let (a, b) = (row * n + k, row * n + (k + 1) % n);
-            ix.extend(if flip { [hub, b, a] } else { [hub, a, b] });
+    let half = (NT as u32 + 1) * w;
+    for (row, z) in [(0, 1.0), (NT as u32, -1.0)] {
+        for k in 0..NS as u32 {
+            let (a, b) = (row * w + k, half + row * w + NS as u32 - k);
+            let q = p.len() as u32;
+            for v in [a, a + 1, b, b - 1] {
+                p.push(p[v as usize]);
+                uv.push(uv[v as usize]);
+                n.push([0.0, 0.0, z]);
+            }
+            ix.extend(if z > 0.0 { [q, q + 1, q + 2, q + 1, q + 3, q + 2] } else { [q, q + 2, q + 1, q + 1, q + 2, q + 3] });
         }
     }
-    mesh(p, c, ix)
+    mesh(p, n, uv, ix)
 }
 
 /// One upright foil, base at the origin, leading edge toward -Z.
 fn fin(height: f32, base: f32) -> Mesh {
     const NH: usize = 10;
     const NC: usize = 12;
-    let (mut p, mut ix) = (vec![], vec![]);
+    let (mut p, mut out, mut uv, mut ix) = (vec![], vec![], vec![], vec![]);
     for i in 0..=NH {
         let h = i as f32 / NH as f32;
         let chord = base * (1.0 - h.powf(1.8) * 0.82);
@@ -128,6 +144,9 @@ fn fin(height: f32, base: f32) -> Mesh {
         for k in 0..NC {
             let (s, co) = (k as f32 / NC as f32 * std::f32::consts::TAU).sin_cos();
             p.push([s * 0.0045 * (1.0 - 0.6 * h), -h * height, rake + (0.5 - 0.5 * co) * chord - base * 0.5]);
+            // square to the ellipse; worked out from such thin triangles it would come to nothing
+            out.push(vec3(s / (0.0045 * (1.0 - 0.6 * h)), 0.0, -co / (0.5 * chord)).normalize().to_array());
+            uv.push([0.5 - 0.5 * co, h]);
         }
     }
     let n = NC as u32;
@@ -137,8 +156,7 @@ fn fin(height: f32, base: f32) -> Mesh {
             ix.extend([a, b, a + n, b, b + n, a + n]);
         }
     }
-    let c = vec![[0.02, 0.025, 0.03, 1.0]; p.len()];
-    mesh(p, c, ix)
+    mesh(p, out, uv, ix)
 }
 
 const LEASH_RINGS: usize = 24;
@@ -160,11 +178,16 @@ fn leash_points(a: Vec3, b: Vec3, sag: f32) -> Vec<[f32; 3]> {
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<WetMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    sky: Res<Sky>,
     assets: Res<AssetServer>,
 ) {
     // --- board ---
-    let gloss = mats.add(StandardMaterial { perceptual_roughness: 0.22, reflectance: 0.5, clearcoat: 0.6, cull_mode: None, ..default() });
+    let [paint, relief] = std::thread::scope(|sc| [("board.png", false), ("board_shape.png", true)].map(|(n, plain)| sc.spawn(move || picture(n, 1, false, plain))).map(|p| p.join().unwrap()));
+    let mut made = |base: StandardMaterial, stuff, shape| mats.add(WetMaterial { base, extension: Wet::new(&sky, stuff, None, shape) });
+    let glass = made(StandardMaterial { base_color_texture: Some(images.add(paint)), cull_mode: None, ..default() }, Stuff::Board, Some(images.add(relief)));
+    let foil = made(StandardMaterial { base_color: Color::linear_rgb(0.035, 0.21, 0.27), perceptual_roughness: 0.25, cull_mode: None, ..default() }, Stuff::Fin, None);
     let (side_fin, centre_fin) = (meshes.add(fin(0.112, 0.110)), meshes.add(fin(0.115, 0.108)));
     let mut leash_ix = vec![];
     let n = LEASH_SIDES as u32;
@@ -178,20 +201,22 @@ fn setup(
     let leash = meshes.add(
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::all())
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 1.0, 0.0]; lp.len()])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; lp.len()])
+            .with_inserted_attribute(Mesh::ATTRIBUTE_TANGENT, vec![[1.0f32, 0.0, 0.0, 1.0]; lp.len()])
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, lp)
             .with_inserted_indices(Indices::U32(leash_ix)),
     );
-    let cord = mats.add(StandardMaterial { base_color: Color::srgb(0.10, 0.16, 0.20), perceptual_roughness: 0.4, ..default() });
+    let cord = made(StandardMaterial { base_color: Color::srgb(0.10, 0.16, 0.20), perceptual_roughness: 0.4, ..default() }, Stuff::Plain, None);
     let fin_at = |x: f32, z: f32, cant: f32| Transform::from_xyz(x, 0.012, z).with_rotation(Quat::from_rotation_z(cant) * Quat::from_rotation_y(cant * 0.35));
     commands.spawn((
         Board,
         Transform::default(),
         Visibility::Inherited,
         children![
-            (Mesh3d(meshes.add(hull())), MeshMaterial3d(gloss.clone())),
-            (Mesh3d(side_fin.clone()), MeshMaterial3d(gloss.clone()), fin_at(-0.118, 0.63, -0.10)),
-            (Mesh3d(side_fin), MeshMaterial3d(gloss.clone()), fin_at(0.118, 0.63, 0.10)),
-            (Mesh3d(centre_fin), MeshMaterial3d(gloss), fin_at(0.0, 0.80, 0.0)),
+            (Mesh3d(meshes.add(hull())), MeshMaterial3d(glass)),
+            (Mesh3d(side_fin.clone()), MeshMaterial3d(foil.clone()), fin_at(-0.118, 0.63, -0.10)),
+            (Mesh3d(side_fin), MeshMaterial3d(foil.clone()), fin_at(0.118, 0.63, 0.10)),
+            (Mesh3d(centre_fin), MeshMaterial3d(foil), fin_at(0.0, 0.80, 0.0)),
             (Leash(leash.clone()), Mesh3d(leash), MeshMaterial3d(cord), NoFrustumCulling),
         ],
     ));
@@ -225,7 +250,8 @@ fn wear(s: Res<Session>, mut people: Query<(&Person, &mut Visibility), Without<W
     }
 }
 
-/// When a person has loaded: find their bones and clothes, never cull them, smooth their textures at a distance.
+/// When a person has loaded: find their bones and clothes, never cull them, smooth their textures at a distance,
+/// and make them of what gets wet.
 fn dress(
     ready: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -233,12 +259,16 @@ fn dress(
     children: Query<&Children>,
     names: Query<&Name>,
     skins: Query<(&MeshMaterial3d<StandardMaterial>, Option<&GltfMaterialName>)>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mats: Res<Assets<StandardMaterial>>,
+    mut soaked: ResMut<Assets<WetMaterial>>,
+    mut strands: ResMut<Assets<WetMaterial<false>>>,
     mut images: ResMut<Assets<Image>>,
+    sky: Res<Sky>,
 ) {
     let Ok(&Person(who)) = people.get(ready.entity) else { return };
     let bones = &figure(who).rig.names;
     let mut done = vec![];
+    let mut made: Vec<(AssetId<StandardMaterial>, Handle<WetMaterial>)> = vec![];
     for e in children.iter_descendants(ready.entity) {
         let skin = skins.get(e).ok();
         if let (Ok(n), None) = (names.get(e), skin) {
@@ -251,19 +281,29 @@ fn dress(
         }
         let Some((m, kind)) = skin else { continue };
         commands.entity(e).insert(NoFrustumCulling);
-        let Some(mut m) = mats.get_mut(&m.0) else { continue };
-        match kind.map_or("", |k| &k.0) {
-            // strands keep their depth and stay soft
-            "Hair" => m.alpha_mode = AlphaMode::AlphaToCoverage,
-            // the clear front of the eye is left out
-            // a little light comes through where the sun is behind
-            "Skin" => {
-                m.diffuse_transmission = 0.18;
-                m.perceptual_roughness = 1.0;
-            }
-            "Eyes" => m.alpha_mode = AlphaMode::Mask(0.5),
-            _ => {}
+        let old = m.0.id();
+        commands.entity(e).remove::<MeshMaterial3d<StandardMaterial>>();
+        if let Some((_, new)) = made.iter().find(|(id, _)| *id == old) {
+            commands.entity(e).insert(MeshMaterial3d(new.clone()));
+            continue;
         }
+        let Some(mut m) = mats.get(old).cloned() else { continue };
+        let stuff = match kind.map_or("", |k| &k.0) {
+            // strands keep their depth and stay soft
+            "Hair" => {
+                m.alpha_mode = AlphaMode::AlphaToCoverage;
+                Stuff::Hair
+            }
+            "Skin" => Stuff::Skin,
+            // the clear front of the eye is left out
+            "Eyes" => {
+                m.alpha_mode = AlphaMode::Mask(0.5);
+                Stuff::Eyes
+            }
+            "Clothes_warm" => Stuff::Cloth,
+            "Clothes_cold" => Stuff::Rubber,
+            _ => Stuff::Plain,
+        };
         for h in [&m.base_color_texture, &m.normal_map_texture, &m.metallic_roughness_texture, &m.occlusion_texture].into_iter().flatten() {
             if !done.contains(&h.id()) {
                 done.push(h.id());
@@ -272,6 +312,13 @@ fn dress(
                 }
             }
         }
+        if stuff == Stuff::Hair {
+            commands.entity(e).insert(MeshMaterial3d(strands.add(WetMaterial { base: m, extension: Wet::new(&sky, stuff, Some(who), None) })));
+            continue;
+        }
+        let new = soaked.add(WetMaterial { base: m, extension: Wet::new(&sky, stuff, Some(who), None) });
+        made.push((old, new.clone()));
+        commands.entity(e).insert(MeshMaterial3d(new));
     }
 }
 
@@ -312,6 +359,7 @@ fn place(
     time: Res<Time<Real>>,
     mut shown: Local<(f32, Option<usize>)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut covered: ResMut<Deck>,
 ) {
     let b = &s.surf.surfer;
     let (at, rot) = s.surf.board;
@@ -354,6 +402,13 @@ fn place(
             Transform::from_translation(back * (j.pos - up.pos)).with_rotation(back * j.rot)
         };
     }
+    // what stands or lies on the board keeps the light off it
+    let on = |bone: usize, by: Vec3, reach: f32| rider.transform_point(pose[bone].pos + pose[bone].rot * by).extend(reach);
+    let [l, r] = body::FOOT;
+    *covered = Deck {
+        ahead: deck.rotation * Vec3::NEG_Z,
+        press: [on(l, vec3(0.0, -0.05, 0.03), 0.085), on(l, vec3(0.0, -0.06, -0.10), 0.085), on(r, vec3(0.0, -0.05, 0.03), 0.085), on(r, vec3(0.0, -0.06, -0.10), 0.085), on(body::PELVIS, Vec3::ZERO, 0.24), on(body::CHEST, Vec3::ZERO, 0.26)],
+    };
     // leash from the tail to the swivel at the back of the ankle strap, in board space
     let shin = pose[body::SHIN[1]];
     let bind = &body.who.bind;

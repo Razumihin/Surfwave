@@ -44,12 +44,21 @@ class Mesh:
         c = np.repeat(np.concatenate(s.c), size, 0); a = me.color_attributes.new('tint', 'FLOAT_COLOR', 'CORNER'); a.data.foreach_set('color', np.hstack([c, np.ones((len(c), 1))]).ravel())
         me.polygons.foreach_set('material_index', np.concatenate(s.k).astype(int)); me.update(calc_edges=True); me.polygons.foreach_set('use_smooth', np.full(len(size), smooth)); return me
 
+def graphics_card(sc):
+    """Render on the graphics card, whichever kind this Blender can use here; else on the processor."""
+    pf = bpy.context.preferences.addons['cycles'].preferences
+    # not OPTIX: it hangs on the shade of the ground (Blender 5.3.1, RTX 3080)
+    for kind in ('METAL', 'CUDA', 'HIP', 'ONEAPI'):
+        try: pf.compute_device_type = kind
+        except TypeError: continue
+        pf.get_devices(); mine = [d for d in pf.devices if d.type == kind]
+        if mine:
+            for d in pf.devices: d.use = d.type == kind
+            sc.cycles.device = 'GPU'; print('rendering on', mine[0].name, kind); return
+    print('rendering on the processor')
 def studio(samples):
     bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene; sc.render.engine = 'CYCLES'; sc.cycles.samples = samples; sc.cycles.use_denoising = False; sc.view_settings.view_transform = 'Raw'; sc.render.use_persistent_data = True
-    try:
-        pf = bpy.context.preferences.addons['cycles'].preferences; pf.compute_device_type = 'METAL'; pf.get_devices(); [setattr(d, 'use', True) for d in pf.devices]; sc.cycles.device = 'GPU'
-    except Exception as e: print('CPU:', e)
-    return sc
+    graphics_card(sc); return sc
 def show(me, *mats):
     for m in mats: me.materials.append(m)
     o = bpy.data.objects.new(me.name, me); bpy.context.scene.collection.objects.link(o); return o

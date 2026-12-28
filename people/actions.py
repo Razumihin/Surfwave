@@ -11,6 +11,7 @@ The game plays them by *what is happening*, not by a clock:
     pop_up        0 = lying .. 1 = in the riding stance, over POP_UP seconds
     ride          loop, relaxed riding stance with small shifts of weight
     crouch        0 = the stance .. 1 = as low as it goes
+    trim          0 = neutral crouch .. 1 = small and low for speed (difference)
     carve_left, carve_right    0 = neutral crouch .. 1 = full turn (used as a difference from frame 0)
     pump          0 = neutral crouch .. 1 = springing up out of it (difference)
     tube          0 = neutral crouch .. 1 = tucked under the lip (difference)
@@ -279,6 +280,13 @@ def new_action(rig, name, last, loop):
     return a
 
 
+def curves(a):
+    """The curves of an action, wherever this Blender keeps them (since 5.0 in a bag for each slot)."""
+    if hasattr(a, "fcurves"):
+        return a.fcurves
+    return [c for l in a.layers for s in l.strips for b in s.channelbags for c in b.fcurves]
+
+
 def play(k, name, last, keys, loop=False):
     """keys: (phase 0..1, pose)."""
     a = new_action(k.rig, name, last, loop)
@@ -288,7 +296,7 @@ def play(k, name, last, keys, loop=False):
         keys = [(t - 1, p) for t, p in keys] + keys + [(t + 1, p) for t, p in keys]
     for t, p in keys:
         k.key(t * last, p)
-    for c in a.fcurves:
+    for c in curves(a):
         for q in c.keyframe_points:
             q.interpolation = "BEZIER"
             q.handle_left_type = q.handle_right_type = "AUTO" if loop else "AUTO_CLAMPED"
@@ -388,18 +396,19 @@ def planted(lk=(0.80, 0.55, 0.0), rk=(0.75, 0.42, 0.0)):
 
 
 def ride_pose(c, sway=0.0, arms=0.0):
-    """c: 0 = relaxed and tall, 1 = as low as it goes."""
+    """c: 0 = relaxed and tall, 1 = as low as it goes. Folded at the hips over a straight back, eyes down the line; the
+    leading hand low and ahead, the other out behind (after footage of Pipeline). arms: the back one swings up."""
     e = c * c * (3 - 2 * c)
-    hips = (mix(-0.090, -0.185, c), -0.095 + 0.015 * sway, mix(0.830, 0.485, c))
+    hips = (mix(-0.105, -0.225, c), mix(-0.105, -0.155, c) + 0.015 * sway, mix(0.815, 0.485, c))
     tip = lambda a, b: mix(a, b, c)
-    trunk = [lean(1.18, tip(0.16, 0.62), 1.35), lean(1.02, tip(0.20, 0.80), 1.30), lean(0.80 - 0.05 * sway, tip(0.24, 0.90), 1.20),
-             lean(0.45, tip(0.15, 0.55), 1.0), lean(0.12, tip(0.06, 0.16), 0.3)]
+    trunk = [lean(1.08, tip(0.34, 0.80), 1.12), lean(0.92, tip(0.38, 0.88), 1.05), lean(0.70 - 0.06 * sway + 0.10 * arms, tip(0.36, 0.86), 0.95),
+             lean(0.38, tip(0.12, 0.34), 0.7), lean(0.06, tip(0.02, 0.06), 0.2)]
     z = hips[2]
-    left = [(mix(0.060, 0.260, c), 0.440 + 0.02 * sway, z + mix(0.170, 0.130, c) + 0.03 * arms), ("hang", 0.16, 0.0), (0.35, -0.20, -0.95),
-            (-0.45, -0.10, -0.85), "loose"]
-    right = [(mix(0.300, 0.300, c), mix(-0.400, -0.560, c), z + mix(0.300, 0.290, c) - 0.03 * arms), ("hang", 0.24, -0.05), (0.35, 0.20, -0.92),
-             (-0.55, -0.45, -0.70), "ease"]
-    return Pose(hips, *trunk, [left, right], planted((0.80, 0.50, 0.10 + 0.3 * c), (0.80, 0.30 + 0.32 * e, 0.10 + 0.2 * c)))
+    left = [(mix(0.130, 0.210, c), mix(0.500, 0.555, c) + 0.02 * sway, z + mix(0.150, 0.085, c) - 0.05 * arms), ("hang", 0.10, 0.0), (0.40, -0.20, -0.90),
+            (-0.35, -0.15, -0.90), "lead"]
+    right = [(mix(0.230, 0.200, c) + 0.05 * arms, mix(-0.520, -0.610, c) + 0.03 * max(arms, 0), z + mix(0.250, 0.250, c) + 0.26 * arms), ("hang", 0.10, 0.0), (0.45, 0.25, -0.86),
+             (-0.25, -0.35, -0.90), "trail"]
+    return Pose(hips, *trunk, [left, right], planted((0.78, 0.60, 0.10 + 0.3 * c), (0.72, 0.42 + 0.34 * e, 0.10 + 0.2 * c)))
 
 
 NEUTRAL = 0.42
@@ -426,9 +435,12 @@ def build(rig):
     # --- waiting: eyes along the horizon, a hand trailing in the water, a stretch of the back
     dip = [(0.330, -0.270, 0.085), (0.20, 0.30, -0.93), (-0.10, -0.93, -0.32), (0.6, -0.8, 0.1), "rest"]
     dip2 = [(0.350, -0.190, 0.080), (0.22, 0.45, -0.86), (-0.25, -0.84, -0.48), (0.7, -0.7, 0.1), "loose"]
-    play(k, "sit", 330, [(0, s), (0.13, sit_pose(0.45, 0.4)), (0.27, sit_pose(0.50, 0.6, 0.02)), (0.38, sit_pose(0.05, 0.3).but(right=dip)),
+    wipe = [(0.075, -0.150, 0.735), (-0.45, 0.05, 0.89), (0.10, -1.0, 0.10), (0.9, 0.3, -0.5), "ease"]
+    back = [(0.130, -0.330, 0.790), (-0.55, -0.55, 0.62), (-0.50, -0.20, -0.85), (0.9, 0.3, 0.1), "ease"]
+    play(k, "sit", 420, [(0, s), (0.13, sit_pose(0.45, 0.4)), (0.27, sit_pose(0.50, 0.6, 0.02)), (0.38, sit_pose(0.05, 0.3).but(right=dip)),
                          (0.47, sit_pose(-0.10, -0.2).but(right=dip2)), (0.56, sit_pose(-0.15, -0.3).but(right=dip)), (0.70, sit_pose(-0.55, -0.5, 0.05)),
-                         (0.84, sit_pose(-0.35, -0.2, -0.05))], True)
+                         (0.80, sit_pose(-0.40, -0.3, 0.02)), (0.86, sit_pose(-0.15, 0.0, 0.05).but(right=wipe)),
+                         (0.91, sit_pose(-0.05, 0.1, 0.02).but(right=back)), (0.96, sit_pose(-0.02, 0.1, -0.03).but(right=dip2))], True)
 
     # --- duck dive: arms sink the nose, a foot sinks the tail, the body follows the board down
     d1 = g.but(hips=(0, -0.290, 0.175), pelvis=lying(0.10), spine=lying(0.38), chest=lying(0.66), neck=lying(1.00), head=frame((0, -0.15, 1), (0, 1, -0.25)),
@@ -459,7 +471,8 @@ def build(rig):
 
     # --- riding
     r = ride_pose(0.0)
-    play(k, "ride", 210, [(0, r), (0.20, ride_pose(0.05, 0.7, 0.6)), (0.42, ride_pose(0.02, -0.5, -0.5)), (0.60, ride_pose(0.10, -0.2, 0.4)), (0.82, ride_pose(0.03, 0.6, -0.6))], True)
+    play(k, "ride", 330, [(0, r), (0.10, ride_pose(0.10, 0.6, 0.55)), (0.20, ride_pose(0.04, 0.3, 1.0)), (0.32, ride_pose(0.08, -0.5, 0.25)), (0.44, ride_pose(0.0, -0.7, -0.35)),
+                          (0.56, ride_pose(0.12, -0.1, 0.10)), (0.66, ride_pose(0.05, 0.7, 0.70)), (0.80, ride_pose(0.02, 0.2, -0.20)), (0.91, ride_pose(0.09, -0.3, 0.20))], True)
     play(k, "crouch", 20, [(i / 4, ride_pose(i / 4)) for i in range(5)])
 
     n = ride_pose(NEUTRAL)
@@ -484,6 +497,11 @@ def build(rig):
                  left=[(0.250, 0.450, z + 0.520), ("hang", 0.38, 0.0), (0.45, 0.1, -0.85), (-0.5, 0.1, -0.8), "loose"],
                  right=[(0.260, -0.450, z + 0.500), ("hang", 0.3, 0.0), (0.45, 0, -0.85), (-0.5, -0.3, -0.75), "trail"])
     play(k, "pump", 12, [(0, n), (1, lift)])
+    # speed: small in the wind, weight over the front foot, both arms drawn in low
+    fast = n.but(hips=(-0.180, -0.060, z - 0.110), pelvis=lean(0.95, 0.80, 0.95), spine=lean(0.78, 0.96, 0.85), chest=lean(0.55, 1.00, 0.75), neck=lean(0.28, 0.42, 0.5), head=lean(0.02, 0.06, 0.2),
+                 left=[(0.120, 0.690, z - 0.060), ("hang", 0.04, 0.0), (0.45, -0.1, -0.88), (-0.45, 0.0, -0.85), "lead"],
+                 right=[(0.250, -0.330, z + 0.050), ("hang", 0.18, 0.0), (0.2, 0.2, -0.95), (-0.35, -0.75, -0.40), "ease"])
+    play(k, "trim", 20, [(0, n), (1, fast)])
     # tube: fold up small, lead hand low and forward, back hand in the wall
     tuck = n.but(hips=(-0.180, -0.150, z - 0.140), pelvis=lean(1.05, 0.72, 1.15), spine=lean(0.85, 1.02, 0.95), chest=lean(0.60, 1.15, 0.80), neck=lean(0.32, 0.72, 0.6), head=lean(0.06, 0.14, 0.2),
                  left=[(0.130, 0.640, z - 0.020), ("hang", 0.02, 0.0), (0.35, -0.1, -0.9), (-0.55, 0.1, -0.7), "lead"],

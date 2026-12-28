@@ -7,6 +7,8 @@ The game shows the picture taken from nearest its camera (app/game/assets/shader
 
 Game axes: x inland, y up, z along the shore. Blender: x inland, y = -z, z up."""
 import bpy, sys, os, math, numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from kit import graphics_card
 CELL, VIEWS, SPREAD, SAMPLES = 384, 8, math.radians(200), 96
 SUN = np.array([.52, .565, .64])          # game (.52, .64, -.565)
 out, rest = sys.argv[sys.argv.index('--')+1], sys.argv[sys.argv.index('--')+2:]
@@ -135,9 +137,7 @@ if rest and rest[0] == 'join': join(os.path.abspath(rest[1])); sys.exit()
 os.makedirs(out, exist_ok=True); bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene
 sc.render.engine = 'CYCLES'; sc.cycles.samples = SAMPLES; sc.cycles.use_denoising = False; sc.cycles.max_bounces = 6; sc.render.film_transparent = True; sc.render.resolution_x = sc.render.resolution_y = CELL
 sc.view_settings.view_transform = 'Standard'; sc.render.image_settings.file_format = 'PNG'; sc.render.image_settings.color_mode = 'RGBA'; sc.render.use_persistent_data = True
-try:
-    pf = bpy.context.preferences.addons['cycles'].preferences; pf.compute_device_type = 'METAL'; pf.get_devices(); [setattr(d, 'use', True) for d in pf.devices]; sc.cycles.device = 'GPU'
-except Exception as e: print('CPU:', e)
+graphics_card(sc)
 w = bpy.data.worlds.new('sky'); sc.world = w; w.use_nodes = True; nt = w.node_tree; bg = nt.nodes['Background']; g = nt.nodes.new('ShaderNodeTexCoord'); sx = nt.nodes.new('ShaderNodeSeparateXYZ'); cr = nt.nodes.new('ShaderNodeValToRGB')
 nt.links.new(g.outputs['Generated'], sx.inputs[0]); nt.links.new(sx.outputs[2], cr.inputs[0]); nt.links.new(cr.outputs[0], bg.inputs[0]) # sand-coloured light from below
 cr.color_ramp.elements[0].position, cr.color_ramp.elements[0].color = 0., (.20, .19, .13, 1); cr.color_ramp.elements[1].position, cr.color_ramp.elements[1].color = .08, (.44, .60, .82, 1)
