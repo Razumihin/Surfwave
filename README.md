@@ -61,11 +61,27 @@ surfer's own, so from a camera in front of them they look swapped.
 | N | paddle back up to the peak, for the longest ride; at the peak, over to its other side | |
 | A / D | paddle along the reef (left / right looking out to sea) | steer: tap to shift your line, hold to carve, let go to hold the line |
 | W / S | paddle out to sea / to the beach | weight on the front / back foot (back stalls) |
+| Mouse | drag to turn the camera | drag to turn the camera |
 | Shift | duck dive | crouch; release in a turn to pump |
+
+**With a game controller** the stick leans by degrees, for finer lines than keys can draw. Just start using it; the prompts
+follow whatever you touched last. The buttons are named as on an Xbox controller.
+
+| | Lying on the board | Riding |
+|---|---|---|
+| Left stick | paddle | steer; up / down: weight on the front / back foot |
+| A | go for the next good wave from here | crouch; release to pump, or for a higher jump |
+| B | | let the wave go |
+| Y | back to the peak; at the peak, over to its other side | |
+| Right / left trigger | duck dive / - | crouch / stall |
+| Right stick | turn the camera; press it to turn back | the same |
+
+Left bumper: next camera. Select: pause. Start: menu. Stick or D-pad and A work the menu and the wave lab. It rumbles when you
+stand up, land and fall. The autopilot and picking swells by number are on the keyboard only.
 
 Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. Some 25 m from the
 beach it gets too shallow: a ride ends there, and nobody paddles further in. P watches the
-autopilot (any playing key takes over again), C camera, V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
+autopilot (any playing key takes over again), C camera (drag with the left button to turn it round the surfer, right-click to turn it back; Tab pauses to look about), V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
 Tab pause, Esc menu.
 
 ## Wave lab
@@ -117,7 +133,7 @@ and the known limits. Rebuilding needs Blender (5.3.1; anything from 4.0 on make
     cargo test -p surfwave-sim -- --nocapture   # physics, with whole rides, jumps and sessions
     cargo run -- --shots <dir>                  # save staged scenes from every camera
     cargo run -- --falls <dir>                  # come off the board in three ways, picture by picture
-    cargo run -- --play <dir>                   # play from the keyboard: catch, fall, go again, paddle about
+    cargo run -- --play <dir>                   # play from the keyboard: catch, fall, go again, paddle about; --pad with a controller
     cargo run -- --live <dir>                   # play normally for a minute, with pictures
     cargo run -- --tour <dir>                   # stop along the flight over the scenery for pictures
     cargo run -- --bench                        # frame and graphics card times without vsync; --flight times the flight instead

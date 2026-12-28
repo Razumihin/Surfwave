@@ -2,7 +2,7 @@
 use surfwave_sim::{body::PELVIS, reef::*, surf::*, surfer::*};
 
 const DT: f64 = 1.0 / 60.0;
-const GO: Keys = Keys { lean: 0.0, weight: 0.0, crouch: false, go: true, toward: (0.0, 0.0) };
+const GO: Keys = Keys { lean: 0.0, stick: false, weight: 0.0, crouch: false, go: true, toward: (0.0, 0.0) };
 
 fn surf(swell: usize, seed: u64) -> Surf {
     Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), swell, seed)

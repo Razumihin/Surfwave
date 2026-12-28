@@ -1,5 +1,5 @@
 //! The start menu, over the flight along the coast.
-use crate::{Mode, Session, control, place::{self, PLACES}};
+use crate::{Mode, Session, control, pad::Pad, place::{self, PLACES}};
 use bevy::{prelude::*, ui::RelativeCursorPosition};
 use surfwave_sim::actions::PEOPLE;
 
@@ -20,9 +20,9 @@ fn label(s: &Session, i: usize) -> String {
         _ => ITEMS[i].into(),
     }
 }
-fn about(s: &Session, i: usize) -> String {
+fn about(s: &Session, pad: &Pad, i: usize) -> String {
     match i {
-        0 => "Space catches a wave.".into(),
+        0 => format!("{} catches a wave.", if pad.using { pad.go() } else { "Space" }),
         SURFER => "Who paddles out, dressed for the water of the place.\nLeft / right: someone else.".into(),
         PLACE => format!("{}\nLeft / right: another place, with its own swells.", PLACES[s.place].about),
         SWELL => format!("{}\nLeft / right: another swell.", s.surf.title),
@@ -67,7 +67,7 @@ fn choose(
     mut k: ResMut<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut board: Single<&mut Visibility, With<Board>>,
-    time: Res<Time<Real>>,
+    (time, pad): (Res<Time<Real>>, Res<Pad>),
     mut items: Query<(&Item, &RelativeCursorPosition, &mut TextColor, &mut Text), Without<About>>,
     mut text: Single<&mut Text, With<About>>,
     mut moved: MessageReader<CursorMoved>,
@@ -113,7 +113,7 @@ fn choose(
         }
         c.0 = if i.0 == choice.0 { Color::srgb(1.0, 0.78, 0.30) } else { Color::srgba(1.0, 1.0, 1.0, 0.88) };
     }
-    text.0 = about(&s, choice.0);
+    text.0 = about(&s, &pad, choice.0);
     if k.just_pressed(KeyCode::Escape) || go && choice.0 == QUIT {
         exit.write(AppExit::Success);
         return;

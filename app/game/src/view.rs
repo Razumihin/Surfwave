@@ -1,5 +1,5 @@
 //! Cameras and heads-up display.
-use crate::{Mode, Session, control, lens::Lens, place::{PLACES, Style}};
+use crate::{Mode, Session, lens::Lens, orbit::{self, Orbit}, pad::Pad, place::{PLACES, Style}};
 use bevy::{
     camera::Hdr,
     core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
@@ -72,7 +72,7 @@ fn flight(t: f32, end: (Vec3, Vec3)) -> (Vec3, Vec3) {
 pub struct ViewPlugin;
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(FrameTimeDiagnosticsPlugin::default()).add_systems(Startup, setup).add_systems(Update, (move_camera, (readout, bars, light, marks).after(move_camera)).after(crate::advance));
+        app.init_resource::<Orbit>().add_plugins(FrameTimeDiagnosticsPlugin::default()).add_systems(Startup, setup).add_systems(Update, (orbit::drag.before(move_camera), move_camera, (readout, bars, light, marks).after(move_camera)).after(crate::advance));
     }
 }
 
@@ -139,7 +139,7 @@ fn light(s: Res<Session>, mut last: Local<Option<usize>>, mut sun: Single<&mut T
     look.global.post_saturation = l.colour;
 }
 
-pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>, mut last: Local<(u32, usize)>, mut was: Local<Vec3>, mut aim: Local<Vec3>, mut calm: Local<f32>) {
+pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>, mut last: Local<(u32, usize)>, mut was: Local<Vec3>, mut aim: Local<Vec3>, mut calm: Local<f32>, mut eye: Local<Vec3>, mut orbit: ResMut<Orbit>) {
     let (surf, reef, b) = (&s.surf, &s.surf.reef, &s.surf.surfer);
     let f = &b.wave;
     // everything is laid out for a right; for a left it is seen in a mirror across the reef
@@ -231,7 +231,7 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
         }
         *cam.0 = Transform::from_translation(at).looking_at(look, Vec3::Y);
         // carry on from here when it ends
-        (*last, *was, *aim) = ((surf.cuts, mode), p, look);
+        (*last, *was, *aim, *eye) = ((surf.cuts, mode), p, look, at);
         if let Projection::Perspective(pp) = &mut *cam.1 {
             pp.fov = fov.to_radians();
         }
@@ -241,6 +241,9 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
     let round = last.1 == CAMERAS || mode == CAMERAS && last.1 != 2 || mode == AFAR || last.1 == AFAR;
     let cut = last.0 != surf.cuts || (last.1 != mode && (last.1.is_multiple_of(2) || mode.is_multiple_of(2)) && !round);
     let was_lab = last.1 == LAB;
+    if cut || last.1 != mode {
+        orbit.reset(cut);
+    }
     *last = (surf.cuts, mode);
     let t = &mut cam.0;
     // keep the lens above the water, except inside the tube
@@ -251,15 +254,29 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
     *was = p;
     let cut = cut || (mode == LAB) != was_lab;
     let fixed = cut || mode == 2 || mode == 4 || mode >= LAB && mode != AFAR;
-    let at = if fixed { pos } else { (t.translation + moved).lerp(pos, ease) };
+    let at = if fixed { pos } else { (*eye + moved).lerp(pos, ease) };
     *aim = if fixed { look } else { (*aim + moved).lerp(look, ease * 1.3) };
-    **t = Transform::from_translation(dry(at)).looking_at(*aim, Vec3::Y);
+    *eye = dry(at);
+    // turned by hand: round the surfer, or whatever else is looked at; the far cameras and the one in the tube turn their heads
+    let pivot = match mode {
+        2 | 4 | AFAR => *eye,
+        3 | LAB => *aim,
+        m if m >= INSPECT => *aim,
+        _ => p + Vec3::Y * if lying { 0.3 } else { 0.9 },
+    };
+    let near = pivot != *eye && pivot != *aim;
+    let clear = |c: Vec3| !near || [0.0, 0.3, 0.55, 0.8].iter().all(|k| {
+        let q = c.lerp(pivot, *k);
+        (reef.height(f, q.x as f64, q.z as f64, surf.t) as f32) < q.y - 0.1
+    });
+    let (at, look) = orbit.apply(*eye, *aim, pivot, time.delta_secs(), clear);
+    **t = Transform::from_translation(if near { dry(at) } else { at }).looking_at(look, Vec3::Y);
     if let Projection::Perspective(pp) = &mut *cam.1 {
         pp.fov = fov.to_radians();
     }
 }
 
-fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut Text, With<Readout>>, mut call: Single<&mut Text, (With<Call>, Without<Readout>)>) {
+fn readout(s: Res<Session>, pad: Res<Pad>, diag: Res<DiagnosticsStore>, mut text: Single<&mut Text, With<Readout>>, mut call: Single<&mut Text, (With<Call>, Without<Readout>)>) {
     let (surf, b) = (&s.surf, &s.surf.surfer);
     if s.mode != Mode::Free {
         (text.0, call.0) = (String::new(), String::new());
@@ -267,7 +284,7 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
     }
     if let Some(t) = s.tour {
         // just the name of the place, and out of the way before the end
-        text.0 = if t < TOUR - 1.5 { "Any key: start surfing".into() } else { String::new() };
+        text.0 = if t < TOUR - 1.5 { if pad.using { "Any button: start surfing" } else { "Any key: start surfing" }.into() } else { String::new() };
         call.0 = if (1.0..7.0).contains(&t) { format!("{}\n{:.1} m at the reef", PLACES[s.place].name, surf.sea.hs_reef) } else { String::new() };
         return;
     }
@@ -277,6 +294,7 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
     }
     let fps = diag.get(&FrameTimeDiagnosticsPlugin::FPS).and_then(|d| d.smoothed()).unwrap_or(0.0);
     let who = if s.autopilot { "autopilot" } else { "you" };
+    let (now, always) = pad.help(b.stage == Stage::Up);
     let (state, keys, shout) = if let Some(e) = b.end {
         (format!("{}: {}", if b.stage == Stage::Up { "Ride over" } else { "Wiped out" }, e.text()), "", String::new())
     } else if b.stage == Stage::Up {
@@ -286,17 +304,17 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
             let round = (a.turned.abs().to_degrees() / 360.0 + 0.2) as u32 * 360;
             format!("{}{:.1} m of air", if round > 0 { format!("{round}!  ") } else { String::new() }, a.height())
         });
-        let shout = if let Some(f) = &flew { f } else if !s.autopilot && surf.rides < 2 && b.first_turn() { "You're up!  A / D to steer" } else { "" };
-        (line, control::RIDING, shout.into())
+        let shout = if let Some(f) = &flew { f } else if !s.autopilot && surf.rides < 2 && b.first_turn() { &format!("You're up!  {} to steer", pad.steer()) } else { "" };
+        (line, now.as_str(), shout.into())
     } else {
         let due = surf.due();
         let line = format!("LINEUP ({who})   next good wave {:.1} m in {:.0} s{}", surf.focus.h, due.max(0.0), if surf.rate > 1.5 { format!("   clock {:.0}x", surf.rate) } else { String::new() });
         let shout = if s.autopilot {
             String::new()
         } else if surf.crossing().is_some() {
-            "Paddling back to the peak\nW/A/S/D to stop here".into()
+            format!("Paddling back to the peak\n{} to stop here", pad.about())
         } else if surf.waiting() {
-            format!("{}  >>\nW/A/S/D to stop", if surf.flat() { "Too small to ride: waiting for bigger waves" } else { "Waiting for a good one" })
+            format!("{}  >>\n{} to stop", if surf.flat() { "Too small to ride: waiting for bigger waves" } else { "Waiting for a good one" }, pad.about())
         } else if b.gliding() {
             "Up you get!".into()
         } else if surf.t - surf.passed < 3.0 {
@@ -305,7 +323,7 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
             "Too shallow to go further in".into()
         } else if !surf.going {
             let (this, other) = if b.side == LEFT { ("left", "rights") } else { ("right", "lefts") };
-            format!("SPACE to catch a {this}\nN {}", if surf.at_the_peak() { format!("over to the {other}") } else { "back to the peak".into() })
+            format!("{} to catch a {this}\n{} {}", pad.go(), pad.peak(), if surf.at_the_peak() { format!("over to the {other}") } else { "back to the peak".into() })
         } else if surf.heading_out() && due > TURN_FROM {
             format!("Paddling out to meet the next {}", if surf.side == LEFT { "left" } else { "right" })
         } else if due > TURN_FROM {
@@ -313,11 +331,11 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
         } else {
             "Here it comes!".into()
         };
-        (line, control::LYING, shout)
+        (line, now.as_str(), shout)
     };
     call.0 = shout;
     let slow = if s.pace < 0.99 { format!("   time at {:.0} %", s.pace * 100.0) } else { String::new() };
-    text.0 = format!("{}  ->  {:.1} m at the reef{slow}\n{state}\n{keys}\n{}\n{fps:.0} fps   waves caught {}   ridden to the end {}", surf.title, surf.sea.hs_reef, control::HELP, surf.rides, surf.made);
+    text.0 = format!("{}  ->  {:.1} m at the reef{slow}\n{state}\n{keys}\n{}\n{fps:.0} fps   waves caught {}   ridden to the end {}", surf.title, surf.sea.hs_reef, always, surf.rides, surf.made);
 }
 
 /// The next few minutes of waves: height, spacing and grouping straight from the spectrum.

@@ -78,3 +78,18 @@ fn the_top_of_the_wave_can_be_held() {
         }
     }
 }
+
+/// A stick leans the board by degrees: the further it is pushed the more it turns, at once and not only after a while, and
+/// all the way over is as hard as a key can carve.
+#[test]
+fn a_stick_leans_by_degrees() {
+    let turn = |k: Keys, long: f64| {
+        let (_, _, log) = ride(2.6, 0.015, 5.0, |t| (t > 4.0).then(|| if t < 4.0 + long { k } else { Keys::default() }));
+        let (_, _, base) = ride(2.6, 0.015, 5.0, |t| (t > 4.0).then(Keys::default));
+        log.iter().zip(&base).map(|(a, b)| (a.1 - b.1).to_degrees()).fold(0.0, f64::max)
+    };
+    let stick = |lean: f64| turn(Keys { lean, stick: true, ..Default::default() }, 0.4);
+    let (little, half, full, key) = (stick(0.2), stick(0.5), stick(1.0), turn(Keys { lean: 1.0, ..Default::default() }, 0.4));
+    println!("0.4 s of stick turns {little:.0} deg at a fifth, {half:.0} at half, {full:.0} all the way; a key {key:.0}");
+    assert!(little > 1.0 && half > 1.5 * little && full > 1.4 * half && full > key);
+}

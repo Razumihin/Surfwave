@@ -148,6 +148,8 @@ pub enum Stage {
 pub struct Keys {
     /// +1 = to the rider's left, -1 = to the right.
     pub lean: f64,
+    /// That comes from a stick, which says how far to lean. A key only says which way: then how long it is held tells.
+    pub stick: bool,
     pub weight: f64,
     pub crouch: bool,
     /// Lying down: go for the coming wave. A tap is enough.
@@ -865,7 +867,9 @@ impl Surfer {
         // turning: with the key held as long as it is, else round to where they are going, to land straight
         let wrap = |x: f64| (x + PI).rem_euclid(TAU) - PI;
         if c.lean != 0.0 {
-            a.spin = (a.spin + c.lean * TWIST * dt).clamp(-SPIN, SPIN);
+            // as fast as the stick is pushed over
+            let want = c.lean * SPIN;
+            a.spin += (want - a.spin).clamp(-TWIST * dt, TWIST * dt);
         } else {
             let want = (4.5 * wrap(rel.x.atan2(rel.z) - self.heading)).clamp(-5.0, 5.0);
             a.spin += (want - a.spin) * (1.0 - (-9.0 * dt).exp());
@@ -1155,13 +1159,13 @@ impl Surfer {
             if k.lean.signum() != self.held.signum() {
                 self.held = 0.0;
             }
-            self.held += k.lean.signum() * dt;
+            self.held += k.lean * dt;
             self.loose = 0.0;
             // the line to hold afterwards: where this turn is carrying the board
             let held = self.held.abs();
             let shift = self.side * k.lean.signum() * (0.03 + 0.30 * held);
             self.line = ((self.pos.y + 0.45 * self.vel.y) / crest - shift).clamp(0.22, HIGH_LINE);
-            k.lean.signum() * (0.14 + 0.25 * held + 2.4 * (held - 0.35).max(0.0)).min(1.0)
+            if k.stick { k.lean.clamp(-1.0, 1.0) } else { k.lean.signum() * (0.14 + 0.25 * held + 2.4 * (held - 0.35).max(0.0)).min(1.0) }
         } else {
             self.held = 0.0;
             self.loose += dt;
