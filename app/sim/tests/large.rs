@@ -99,7 +99,7 @@ fn ride(kind: &'static Break, p: f64) -> bool {
     let go = ways.max_by(|a, b| s.rehearse(&r, &w, t, *a).total_cmp(&s.rehearse(&r, &w, t, *b))).unwrap();
     let mut water = Patch::new(&r, &s, t);
     while s.end.is_none() && t < due + 60.0 {
-        let c = (s.stage == Stage::Prone).then(|| s.catch(&r, &w, t, go));
+        let c = (s.stage == Stage::Prone).then(|| s.catch(&r, &w, t, TAKE_OFF_Z, go));
         for k in 0..2 {
             if s.end.is_none() {
                 s.step(&r, t + 0.5 * k as f64 * dt, 0.5 * dt, c);

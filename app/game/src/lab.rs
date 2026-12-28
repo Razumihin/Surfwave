@@ -15,7 +15,7 @@ struct Dial {
 const DIALS: [Dial; 7] = [
     Dial { name: "Swell height", low: 0.5, high: 6.0, step: 0.1, show: |v| format!("{v:.1} m"), ends: ("small", "huge") },
     Dial { name: "Period", low: 8.0, high: 20.0, step: 0.5, show: |v| format!("{v:.1} s"), ends: ("short, weak", "long, powerful") },
-    Dial { name: "Direction", low: -40.0, high: 50.0, step: 2.0, show: |v| format!("{v:+.0} deg"), ends: ("against the ride: fast", "with the ride: slow") },
+    Dial { name: "Direction", low: -40.0, high: 50.0, step: 2.0, show: |v| format!("{v:+.0} deg"), ends: ("fast rights, slow lefts", "slow rights, fast lefts") },
     Dial { name: "Sets", low: 0.0, high: 1.0, step: 0.05, show: |v| format!("{:.0} %", v * 100.0), ends: ("jumbled", "clean") },
     Dial { name: "Wind chop", low: 0.0, high: 1.2, step: 0.05, show: |v| format!("{v:.2} m"), ends: ("glassy", "blown out") },
     Dial { name: "Peel", low: 0.5, high: 1.5, step: 0.05, show: |v| format!("{:.0} %", v * 100.0), ends: ("fast, closes out", "slow, mellow") },

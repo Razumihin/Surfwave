@@ -23,9 +23,13 @@ impl Frame {
     }
     /// Lay the change from `a` to `b` on top of this pose.
     pub fn add(&mut self, a: &Frame, b: &Frame, amount: f32) {
+        self.add_parts(a, b, amount, |_| 1.0);
+    }
+    /// The same with only a `share` of it for each bone, by its place in the rig.
+    pub fn add_parts(&mut self, a: &Frame, b: &Frame, amount: f32, share: impl Fn(usize) -> f32) {
         self.hips += (b.hips - a.hips) * amount;
-        for (q, (a, b)) in self.turn.iter_mut().zip(a.turn.iter().zip(&b.turn)) {
-            *q *= Quat::IDENTITY.slerp(a.inverse() * *b, amount);
+        for (i, (q, (a, b))) in self.turn.iter_mut().zip(a.turn.iter().zip(&b.turn)).enumerate() {
+            *q *= Quat::IDENTITY.slerp(a.inverse() * *b, amount * share(i));
         }
     }
 }

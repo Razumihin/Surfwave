@@ -10,6 +10,7 @@ use bevy::{
 };
 use bevy::render::view::{ColorGrading, ColorGradingGlobal};
 use surfwave_sim::{
+    reef::{LEFT, mirrored},
     surfer::{Stage, TURN_FROM},
 };
 
@@ -18,12 +19,17 @@ pub const CAMERAS: usize = 6;
 const LAB: usize = CAMERAS + 1;
 /// Four views of the breaking wave itself, from places that grow with it: for `--shots`.
 pub const INSPECT: usize = CAMERAS + 2;
+/// The long way back to the peak, from a place that stays put.
+const AFAR: usize = 50;
 const BARS: usize = 40;
 
 #[derive(Component)]
 struct Readout;
 #[derive(Component)]
 struct Bar(usize);
+/// Names on the water during the long way back: 0 the surfer, 1 where they are going.
+#[derive(Component)]
+struct Mark(usize);
 /// Big one-line prompt while catching a wave.
 #[derive(Component)]
 struct Call;
@@ -43,6 +49,13 @@ const FLIGHT: [(Vec3, Vec3); 8] = [
     (vec3(160.0, 21.0, 75.0), vec3(10.0, 1.0, -70.0)),
 ];
 
+/// Where to watch someone go `from` one place `to` another along the reef: from over the lagoon.
+fn abreast(from: Vec3, to: Vec3) -> Vec3 {
+    let way = to - from;
+    let side = vec3(way.z.abs(), 0.0, -way.x * way.z.signum()).normalize_or(Vec3::X);
+    from.lerp(to, 0.5) + side * (0.35 * way.length() + 25.0) + Vec3::Y * (0.10 * way.length() + 14.0)
+}
+
 /// Smooth path through `FLIGHT` and on to `end`, `t` from 0 to 1.
 fn flight(t: f32, end: (Vec3, Vec3)) -> (Vec3, Vec3) {
     let n = FLIGHT.len();
@@ -59,7 +72,7 @@ fn flight(t: f32, end: (Vec3, Vec3)) -> (Vec3, Vec3) {
 pub struct ViewPlugin;
 impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(FrameTimeDiagnosticsPlugin::default()).add_systems(Startup, setup).add_systems(Update, (move_camera, readout, bars, light).after(crate::advance));
+        app.add_plugins(FrameTimeDiagnosticsPlugin::default()).add_systems(Startup, setup).add_systems(Update, (move_camera, (readout, bars, light, marks).after(move_camera)).after(crate::advance));
     }
 }
 
@@ -87,8 +100,28 @@ fn setup(mut commands: Commands) {
         TextShadow { offset: Vec2::splat(2.0), color: Color::srgba(0.0, 0.0, 0.0, 0.6) },
         Node { position_type: PositionType::Absolute, width: percent(100), top: percent(24), ..default() },
     ));
+    for (i, name) in ["you\nv", "peak\nv"].into_iter().enumerate() {
+        commands.spawn((Mark(i), Text::new(name), TextFont::from_font_size(18.0), TextLayout::justify(Justify::Center), TextShadow { offset: Vec2::splat(1.5), color: Color::srgba(0.0, 0.0, 0.0, 0.7) },
+            TextColor(if i == 0 { Color::srgb(1.0, 0.8, 0.25) } else { Color::WHITE }), Node { position_type: PositionType::Absolute, width: px(80), ..default() }, Visibility::Hidden));
+    }
     for i in 0..BARS {
         commands.spawn((Bar(i), Node { position_type: PositionType::Absolute, bottom: px(14), width: px(10), ..default() }, BackgroundColor(Color::WHITE), Visibility::Hidden));
+    }
+}
+
+/// Keep the names over what they name.
+fn marks(s: Res<Session>, cam: Single<(&Camera, &Transform)>, window: Single<&Window>, mut q: Query<(&Mark, &mut Node, &mut Visibility)>) {
+    let way = s.surf.crossing().filter(|_| s.mode == Mode::Free && s.tour.is_none() && !s.lab);
+    for (m, mut node, mut vis) in &mut q {
+        // nearly there the two would lie on top of each other
+        let at = way.filter(|(_, to)| m.0 == 0 || (*to - s.surf.surfer.pos).with_y(0.0).length() > 30.0).and_then(|(_, to)| {
+            let p = if m.0 == 0 { s.surf.surfer.pos } else { to };
+            cam.0.world_to_viewport(&GlobalTransform::from(*cam.1), p.as_vec3().with_y(2.5)).ok()
+        });
+        *vis = if at.is_some() { Visibility::Visible } else { Visibility::Hidden };
+        if let Some(at) = at {
+            (node.left, node.top) = (px((at.x - 40.0).clamp(0.0, window.width() - 80.0)), px(at.y - 46.0));
+        }
     }
 }
 
@@ -106,10 +139,12 @@ fn light(s: Res<Session>, mut last: Local<Option<usize>>, mut sun: Single<&mut T
     look.global.post_saturation = l.colour;
 }
 
-pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>, mut last: Local<(u32, usize)>, mut was: Local<Vec3>, mut aim: Local<Vec3>) {
+pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Transform, &mut Projection), With<Camera3d>>, mut last: Local<(u32, usize)>, mut was: Local<Vec3>, mut aim: Local<Vec3>, mut calm: Local<f32>) {
     let (surf, reef, b) = (&s.surf, &s.surf.reef, &s.surf.surfer);
     let f = &b.wave;
-    let zp = reef.pocket_z(f, surf.t);
+    // everything is laid out for a right; for a left it is seen in a mirror across the reef
+    let (side, m) = (b.side, b.side as f32);
+    let zp = reef.pocket(f, side, surf.t);
     let k = (f.crest_h as f32 / 2.6).max(0.6);
     // stay with the surfer through a fall or a kick-out
     let p = b.fall.map_or(b.pos, |f| {
@@ -117,18 +152,22 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
         let y = f.pos.y - 0.75 * (-2.0 * f.age).exp();
         f.pos.with_y(y.max(reef.height(&b.wave, f.pos.x, f.pos.z, surf.t) - 0.35))
     }).as_vec3();
+    // while the clock runs fast the waves go by too quickly to go up and down with them
+    let fast = surf.waiting() || surf.crossing().is_some();
+    *calm += (fast as u8 as f32 - *calm) * (1.0 - (-5.0 * time.delta_secs()).exp());
+    let p = p.with_y(p.y * (1.0 - 0.85 * *calm));
     let lying = b.stage == Stage::Prone;
     // out in the lineup the view is back to sea, past the surfer, so the sets can be seen coming
-    let mode = if s.lab { LAB } else if lying && s.camera < 3 { CAMERAS } else { s.camera };
+    let mode = if s.lab { LAB } else if surf.crossing().is_some() { AFAR } else if lying && s.camera < 3 { CAMERAS } else { s.camera };
     let v = |x: f64, y: f64, z: f64| vec3(x as f32, y as f32, z as f32);
     let (pos, look, fov) = match mode {
         // in front, looking back
-        0 => (vec3(p.x + 4.6 * k, 1.9 * k, p.z + 5.6 * k), vec3(p.x - 0.5, 1.45 * k, p.z - 1.3 * k), 58f32),
+        0 => (vec3(p.x + 4.6 * k, 1.9 * k, p.z + 5.6 * k * m), vec3(p.x - 0.5, 1.45 * k, p.z - 1.3 * k * m), 58f32),
         // chase: down the line behind the rider, on the open side of the wave. Following the board
         // straight down the drop would put the camera behind the crest.
         1 => {
-            let run = Vec3::new((b.vel.x as f32 * 0.35).clamp(-1.5, 2.5), 0.0, (b.vel.z as f32).max(5.0)).normalize();
-            let side = vec3(run.z, 0.0, -run.x);
+            let run = Vec3::new((b.vel.x as f32 * 0.35).clamp(-1.5, 2.5), 0.0, m * (m * b.vel.z as f32).max(5.0)).normalize();
+            let side = vec3(run.z, 0.0, -run.x) * m;
             let head = p + Vec3::Y * 0.9;
             let at = |out: f32| p - run * (4.6 - 0.25 * out) + side * (1.5 + out) + Vec3::Y * 1.9;
             // step out toward the beach until no water stands between the lens and the rider
@@ -141,19 +180,20 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
         }
         // inside the tube
         2 => {
-            let z = reef.pocket_z(f, surf.t - reef.lip_time(f)) + 0.5;
+            let z = reef.pocket(f, side, surf.t - reef.lip_time(f)) + 0.5 * side;
             let c = reef.tube(f, z, surf.t);
-            (v(c.0, c.1, z), v(c.0 + 0.6, c.1 + 0.05, z + 10.0), 75.0)
+            (v(c.0, c.1, z), v(c.0 + 0.6, c.1 + 0.05, z + 10.0 * side), 75.0)
         }
         // drone
         3 => {
-            let z = if lying { b.pos.z + 15.0 } else { zp };
-            (v(reef.edge(z) + 215.0, 42.0, z + 50.0), v(reef.edge(z) + 105.0, 0.0, z - 15.0), 62.0)
+            let z = if lying { b.pos.z + 15.0 * side } else { zp };
+            (v(reef.edge(z) + 215.0, 42.0, z + 50.0 * side), v(reef.edge(z) + 105.0, 0.0, z - 15.0 * side), 62.0)
         }
         // boat in the pass
-        4 if !reef.kind.shore.is_empty() => {
+        4 if side == LEFT || !reef.kind.shore.is_empty() => {
             // no pass here: off the end of the ride, outside the break
-            let (z, end) = (b.pos.z.clamp(-70.0, reef.kind.ride_end), reef.kind.ride_end + 90.0);
+            let (last, first) = (reef.kind.end(side), mirrored(-70.0, side));
+            let (z, end) = (b.pos.z.clamp(first.min(last), first.max(last)), last + 90.0 * side);
             (v(reef.edge(end) + 20.0, 5.0, end), v(b.pos.x, 1.0, z), 24.0)
         }
         4 => {
@@ -161,18 +201,26 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
             (v(reef.edge(reef.kind.ride_end) + 150.0, 5.0, 300.0), v(b.pos.x, 1.0, z), 24.0)
         }
         // close-up from the water
-        5 => (p + vec3(2.1, 0.75, 1.9), p + vec3(-0.05, if lying { 0.3 } else { 0.62 }, -0.05), 50.0),
-        LAB => (v(reef.edge(20.0) + 175.0, 30.0, 75.0), v(reef.edge(-40.0) + 25.0, 0.0, -45.0), 60.0),
+        5 => (p + vec3(2.1, 0.75, 1.9 * m), p + vec3(-0.05, if lying { 0.3 } else { 0.62 }, -0.05 * m), 50.0),
+        LAB => {
+            let z = |z: f64| mirrored(z, side);
+            (v(reef.edge(z(20.0)) + 175.0, 30.0, z(75.0)), v(reef.edge(z(-40.0)) + 25.0, 0.0, z(-45.0)), 60.0)
+        }
+        AFAR => {
+            // it only turns its head: the sea keeps still
+            let (from, to) = surf.crossing().map_or((p, p), |(a, b)| (a.as_vec3().with_y(0.0), b.as_vec3()));
+            (abreast(from, to), from.lerp(to, 0.5).lerp(p.with_y(0.0), 0.5), 58.0)
+        }
         m if m >= INSPECT => {
             // from where the lip lands
-            let z = reef.pocket_z(f, surf.t - reef.lip_time(f));
+            let z = reef.pocket(f, side, surf.t - reef.lip_time(f));
             let o = v(reef.lip_x(f, z), 0.0, z);
             let (a, b) = [((14.0, 2.0, 10.0), (-4.0, 1.6, -2.0)), ((4.0, 1.4, 20.0), (-2.0, 1.4, 0.0)), ((24.0, 3.0, -14.0), (0.0, 1.4, -26.0)), ((22.0, 15.0, 14.0), (0.0, 0.0, -8.0))][(m - INSPECT).min(3)];
-            let at = |q: (f32, f32, f32)| o + vec3(q.0, q.1, q.2) * k;
+            let at = |q: (f32, f32, f32)| o + vec3(q.0, q.1, q.2 * side as f32) * k;
             (at(a), at(b), 55.0)
         }
         // lineup
-        _ => (p + vec3(6.2, 2.1, 3.6), p + vec3(-5.0, 0.5, -1.6), 60.0),
+        _ => (p + vec3(6.2, 2.1, 3.6 * m), p + vec3(-5.0, 0.5, -1.6 * m), 60.0),
     };
     if let Some(t) = s.tour {
         let (mut at, look) = flight(t / TOUR, (pos, look));
@@ -189,7 +237,9 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
         }
         return;
     }
-    let cut = last.0 != surf.cuts || (last.1 != mode && (last.1.is_multiple_of(2) || mode.is_multiple_of(2)) && last.1 != CAMERAS);
+    // from the ride to lying on the board the view swings round, so that one sees it is the same place
+    let round = last.1 == CAMERAS || mode == CAMERAS && last.1 != 2 || mode == AFAR || last.1 == AFAR;
+    let cut = last.0 != surf.cuts || (last.1 != mode && (last.1.is_multiple_of(2) || mode.is_multiple_of(2)) && !round);
     let was_lab = last.1 == LAB;
     *last = (surf.cuts, mode);
     let t = &mut cam.0;
@@ -197,10 +247,10 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
     let dry = |p: Vec3| if mode == 2 { p } else { p.with_y(p.y.max(reef.height(f, p.x as f64, p.z as f64, surf.t) as f32 + 0.35)) };
     // travel with the surfer and only smooth the framing, or the camera trails at speed
     let ease = 1.0 - (-if mode == CAMERAS { 2.5f32 } else { 4.0 } * time.delta_secs()).exp();
-    let moved = p - *was;
+    let moved = if mode == AFAR { Vec3::ZERO } else { p - *was };
     *was = p;
     let cut = cut || (mode == LAB) != was_lab;
-    let fixed = cut || mode == 2 || mode == 4 || mode >= LAB;
+    let fixed = cut || mode == 2 || mode == 4 || mode >= LAB && mode != AFAR;
     let at = if fixed { pos } else { (t.translation + moved).lerp(pos, ease) };
     *aim = if fixed { look } else { (*aim + moved).lerp(look, ease * 1.3) };
     **t = Transform::from_translation(dry(at)).looking_at(*aim, Vec3::Y);
@@ -230,20 +280,34 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
     let (state, keys, shout) = if let Some(e) = b.end {
         (format!("{}: {}", if b.stage == Stage::Up { "Ride over" } else { "Wiped out" }, e.text()), "", String::new())
     } else if b.stage == Stage::Up {
-        let line = format!("RIDING ({who})   {:.1} m wave   {:.1} m/s   lean {:.0} deg   {:.1} g   {:.0} m ahead of the break", b.wave.h, b.vel.length(), b.lean.x.abs().to_degrees(), b.load, b.ahead);
-        let shout = if !s.autopilot && surf.rides < 2 && b.first_turn() { "You're up!  A / D to steer" } else { "" };
+        let line = format!("RIDING A {} ({who})   {:.1} m wave   {:.1} m/s   lean {:.0} deg   {:.1} g   {:.0} m ahead of the break", if b.side == LEFT { "LEFT" } else { "RIGHT" }, b.wave.h, b.vel.length(), b.lean.x.abs().to_degrees(), b.load, b.ahead);
+        let line = if b.air.is_some() { format!("IN THE AIR ({who})   {:.1} m/s", b.vel.length()) } else { line };
+        let flew = b.landed.filter(|(a, since)| *since < 2.2 && a.height() > 0.25).map(|(a, _)| {
+            let round = (a.turned.abs().to_degrees() / 360.0 + 0.2) as u32 * 360;
+            format!("{}{:.1} m of air", if round > 0 { format!("{round}!  ") } else { String::new() }, a.height())
+        });
+        let shout = if let Some(f) = &flew { f } else if !s.autopilot && surf.rides < 2 && b.first_turn() { "You're up!  A / D to steer" } else { "" };
         (line, control::RIDING, shout.into())
     } else {
         let due = surf.due();
-        let line = format!("LINEUP ({who})   next good wave {:.1} m in {:.0} s", surf.focus.h, due.max(0.0));
+        let line = format!("LINEUP ({who})   next good wave {:.1} m in {:.0} s{}", surf.focus.h, due.max(0.0), if surf.rate > 1.5 { format!("   clock {:.0}x", surf.rate) } else { String::new() });
         let shout = if s.autopilot {
             String::new()
+        } else if surf.crossing().is_some() {
+            "Paddling back to the peak\nW/A/S/D to stop here".into()
+        } else if surf.waiting() {
+            format!("{}  >>\nW/A/S/D to stop", if surf.flat() { "Too small to ride: waiting for bigger waves" } else { "Waiting for a good one" })
         } else if b.gliding() {
             "Up you get!".into()
         } else if surf.t - surf.passed < 3.0 {
             "Letting that one go".into()
+        } else if surf.shallow() {
+            "Too shallow to go further in".into()
         } else if !surf.going {
-            "SPACE to catch a wave".into()
+            let (this, other) = if b.side == LEFT { ("left", "rights") } else { ("right", "lefts") };
+            format!("SPACE to catch a {this}\nN {}", if surf.at_the_peak() { format!("over to the {other}") } else { "back to the peak".into() })
+        } else if surf.heading_out() && due > TURN_FROM {
+            format!("Paddling out to meet the next {}", if surf.side == LEFT { "left" } else { "right" })
         } else if due > TURN_FROM {
             format!("Waiting for a good one... {due:.0}")
         } else {
@@ -253,7 +317,7 @@ fn readout(s: Res<Session>, diag: Res<DiagnosticsStore>, mut text: Single<&mut T
     };
     call.0 = shout;
     let slow = if s.pace < 0.99 { format!("   time at {:.0} %", s.pace * 100.0) } else { String::new() };
-    text.0 = format!("{}  ->  {:.1} m at the reef{slow}\n{state}\n{keys}\n{}\n{fps:.0} fps   waves caught {}   ridden to the pass {}", surf.title, surf.sea.hs_reef, control::HELP, surf.rides, surf.made);
+    text.0 = format!("{}  ->  {:.1} m at the reef{slow}\n{state}\n{keys}\n{}\n{fps:.0} fps   waves caught {}   ridden to the end {}", surf.title, surf.sea.hs_reef, control::HELP, surf.rides, surf.made);
 }
 
 /// The next few minutes of waves: height, spacing and grouping straight from the spectrum.
@@ -269,5 +333,26 @@ fn bars(s: Res<Session>, window: Single<&Window>, mut q: Query<(&Bar, &mut Node,
         node.left = px(11.0 + (w.t - surf.t + 10.0) as f32 / 240.0 * (window.width() - 32.0));
         node.height = px(w.h as f32 * 13.0);
         color.0 = if **w == surf.focus { Color::srgb(1.0, 0.8, 0.25) } else { Color::srgba(1.0, 1.0, 1.0, if w.breaks { 0.8 } else { 0.3 }) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use surfwave_sim::{reef::{BREAKS_AT, Reef, side_of}, surfer::take_off_z};
+
+    /// The way back to the peak is watched from the air, not from inside a hill or a house.
+    #[test]
+    fn the_way_back_is_seen_from_the_air() {
+        for p in &PLACES {
+            let reef = Reef::load_kind(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), p.reef);
+            let at = |z: f64, out: f64| vec3((reef.edge(z) + BREAKS_AT + out) as f32, 0.0, z as f32);
+            let (rights, lefts) = ((40..=p.reef.ride_end as i32 + 30).step_by(10), (p.reef.left_end as i32 - 30..=-200).step_by(10));
+            for z in rights.chain(lefts) {
+                let eye = abreast(at(z as f64, 20.0), at(take_off_z(side_of(z as f64)), -24.0));
+                let ground = p.ground(eye.x - p.shore(eye.z), eye.z);
+                assert!(eye.y > ground + 12.0, "{} from {z}: {:.0} m up, ground at {ground:.0}", p.name, eye.y);
+            }
+        }
     }
 }
