@@ -43,6 +43,10 @@ right there, and Space catches the next wave from that part of the reef. Only ne
 of it is left, do they go back to the peak, on the same side: that long way is shown from afar, in some ten seconds. The clock runs
 fast only while they sit and wait for a wave. W, A, S or D stops either at any point.
 
+**Standing up yourself.** Press Space again as the wave reaches you and you stand up as soon as it carries the board, without
+waiting for the surfer to find the best moment. It also works when you paddle for the beach on your own, and on a wave
+that the surfer is letting go by: those mostly throw you, but it is yours to try.
+
 **Rights and lefts.** On which side of the peak you lie decides which way you ride. You start on the right; N at the peak
 paddles over to its other side, for a left, and N again back. The surfers ride with the left foot forward, so with their
 back to the wave on a left, and A leads up its face there, D down.
@@ -57,7 +61,7 @@ surfer's own, so from a camera in front of them they look swapped.
 
 | | Lying on the board | Riding |
 |---|---|---|
-| Space | go for the next good wave from here (a tap is enough) | let the wave go: jump off over its back |
+| Space | go for the next good wave from here (a tap is enough); with the wave right there, stand up on it | let the wave go: jump off over its back |
 | N | paddle back up to the peak, for the longest ride; at the peak, over to its other side | |
 | A / D | paddle along the reef (left / right looking out to sea) | steer: tap to shift your line, hold to carve, let go to hold the line |
 | W / S | paddle out to sea / to the beach | weight on the front / back foot (back stalls) |
@@ -70,7 +74,7 @@ follow whatever you touched last. The buttons are named as on an Xbox controller
 | | Lying on the board | Riding |
 |---|---|---|
 | Left stick | paddle | steer; up / down: weight on the front / back foot |
-| A | go for the next good wave from here | crouch; release to pump, or for a higher jump |
+| A | go for the next good wave from here; with the wave right there, stand up on it | crouch; release to pump, or for a higher jump |
 | B | | let the wave go |
 | Y | back to the peak; at the peak, over to its other side | |
 | Right / left trigger | duck dive / - | crouch / stall |

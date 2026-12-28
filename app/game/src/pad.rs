@@ -204,7 +204,7 @@ impl Pad {
         let now = if riding {
             format!("Left stick surfer's left/right, up/down weight front/back   {a} or right trigger crouch, release to pump   left trigger stall   {b} let the wave go\nCarve hard up over the lip to jump, let go and push again in the air to spin")
         } else {
-            format!("{a} catch a wave from here   left stick paddle   right trigger duck dive   {y} back up to the peak, from there to its other side")
+            format!("{a} catch a wave from here, with the wave there stand up   left stick paddle   right trigger duck dive   {y} back up to the peak, from there to its other side")
         };
         (now, "Right stick turn the view, press it to turn back   left bumper camera   Select pause   Start menu (place, swell, wave lab)".into())
     }

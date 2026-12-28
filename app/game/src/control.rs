@@ -3,7 +3,7 @@ use crate::{Mode, Session, menu, pad::Pad, place::PLACES, view};
 use bevy::prelude::*;
 use surfwave_sim::{surf::LINEUP_WAIT, surfer::{Keys, Stage}};
 
-pub const LYING: &str = "SPACE catch a wave from here   W out to sea   S to the beach   A/D along the reef   Shift duck dive   N back up to the peak, from there to its other side";
+pub const LYING: &str = "SPACE catch a wave from here, with the wave there stand up   W out to sea   S to the beach   A/D along the reef   Shift duck dive   N back up to the peak, from there to its other side";
 pub const RIDING: &str = "A/D surfer's left/right: tap to shift line, hold to carve   W/S weight front/back   Shift crouch, release to pump   SPACE let the wave go\nCarve hard up over the lip to jump, A/D in the air to spin";
 pub const HELP: &str = "P watch the autopilot   C camera, drag with the mouse to turn it   V scenery   L wave lab   1-3 measured swell   4-7 ideal swell   Tab pause   Esc menu (place)";
 

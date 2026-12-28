@@ -631,7 +631,7 @@ impl Surfer {
         };
         if self.end.is_some() {
             self.come_off(reef, t, n * 0.3, self.vel * 0.9 + DVec3::Y * 1.5);
-        } else if c.stand && under < 0.1 && (self.gliding() || self.speed_water > 4.0) {
+        } else if c.stand && under < 0.1 && (self.can_stand() || self.speed_water > 4.0) {
             self.stage = Stage::Up;
             self.time = 1e-9;
             self.crouch = Spring::at(1.0);
@@ -1247,6 +1247,11 @@ impl Surfer {
         self.vel.x > 0.7 * self.wave.c0 && self.speed_water > 3.0 && self.fwd.y < -0.15
     }
 
+    /// The wave has hold of the board, if barely: a player can stand up from here on.
+    pub fn can_stand(&self) -> bool {
+        self.gliding() || self.vel.x > 0.55 * self.wave.c0 && self.speed_water > 2.5 && self.fwd.y < -0.08
+    }
+
     /// Catch `wave` (which may still be far out): sit where it will stand up at station `post`, turn, paddle, go.
     pub fn catch(&self, reef: &Reef, wave: &Wave, t: f64, post: f64, go: Go) -> Controls {
         use std::f64::consts::FRAC_PI_2;
@@ -1269,8 +1274,8 @@ impl Surfer {
                 Controls { lean: turn_to(-FRAC_PI_2) * 0.5, sit: true, ..Default::default() }
             };
         }
-        // broken water bearing down: push under it
-        if self.white_ahead(reef, t) {
+        // broken water bearing down, or one that was let go by: push under it
+        if self.white_ahead(reef, t) || self.wave != *wave && self.under_lip(reef, t) {
             return Controls { dive: true, ..Default::default() };
         }
         let turn = turn_to(FRAC_PI_2);
