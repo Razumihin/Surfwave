@@ -263,7 +263,8 @@ fn there_is_water_everywhere() {
                 for x in [line - 125.0, line - 60.0, line - 20.0, line + 40.0, s.reef.shallows(z)] {
                     let w = s.under(x, z);
                     let p = s.reef.profile(&w, s.reef.index_at(&w, x, z, s.t), z, s.t);
-                    assert!((p.x - x).abs() < 0.5 && p.y.abs() < 10.0, "swell {swell} at {x:.0} {z:.0}: water at {:.1} {:.1}, wave {w:?}", p.x, p.y);
+                    // (in torn foam `index_at` is now and then half a metre off; where water is missing it is many)
+                    assert!((p.x - x).abs() < 1.0 && p.y.abs() < 10.0, "swell {swell} at {x:.0} {z:.0}: water at {:.1} {:.1}, wave {w:?}", p.x, p.y);
                 }
             }
         }

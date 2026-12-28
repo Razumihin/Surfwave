@@ -107,6 +107,103 @@ fn a_player_can_catch_waves() {
     assert!(good * 10 >= 48 * 6, "most players get a real ride");
 }
 
+/// The go key with the wave right there stands up on it at once: for someone who paddles for it on their own, for
+/// someone who is being taken to it, and on a wave that the game has just let go by.
+#[test]
+fn a_player_can_stand_up_themselves() {
+    let kinds = ["paddles in and stands", "asks for a wave, then stands", "takes one that was let go by"];
+    // seconds on foot, and before the wave broke that they said so; None if it never came to that
+    let play = |kind: usize, swell: usize, side: f64| -> Option<(f64, f64)> {
+        let mut s = surfwave_sim::surf::Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), swell, 11);
+        s.side = side;
+        s.skip();
+        let (start, mut said, mut foot, mut at) = (s.t, None, 0.0, 0.0);
+        while s.t - start < 120.0 && foot < 5.0 && (s.surfer.end.is_none() || foot == 0.0) {
+            let due = s.due();
+            let mut k = Keys::default();
+            if s.surfer.stage == Stage::Up {
+                foot += 1.0 / 60.0;
+            } else if said.is_none() {
+                match kind {
+                    0 if due < 6.0 => k.toward = (1.0, 0.0),
+                    1 => k.go = s.t - start < 0.1,
+                    2 => k.go = !s.going && (s.t * 5.0) as i64 % 2 == 0,
+                    _ => {}
+                }
+                let now = if kind == 2 { s.t - s.passed < 1.0 } else { (0.0..1.8).contains(&due) };
+                if now && s.at_hand().is_some() {
+                    k.go = true;
+                    said = Some(s.t);
+                    at = due;
+                }
+            }
+            s.advance(1.0 / 60.0, Some(k));
+            if said.is_some_and(|t| s.t - t < 0.02) {
+                assert!(s.daring || s.surfer.stage == Stage::Up, "swell {swell}: nothing happened");
+            }
+            if said.is_some_and(|t| s.t - t > 6.0) && foot == 0.0 {
+                break;
+            }
+        }
+        said.map(|_| (foot, at))
+    };
+    let play = &play;
+    let rows: Vec<Vec<Option<(f64, f64)>>> = std::thread::scope(|sc| {
+        let jobs: Vec<Vec<_>> = (0..3).map(|kind| [1, 2, 5, 9, 14].into_iter().flat_map(|swell| [1.0, -1.0].map(|side| sc.spawn(move || play(kind, swell, side)))).collect()).collect();
+        jobs.into_iter().map(|row| row.into_iter().map(|j| j.join().unwrap()).collect()).collect()
+    });
+    for (kind, row) in kinds.iter().zip(&rows) {
+        let tried: Vec<_> = row.iter().flatten().collect();
+        let (stood, rode) = (tried.iter().filter(|r| r.0 > 0.0).count(), tried.iter().filter(|r| r.0 >= 4.9).count());
+        println!("{kind}: tried {}, stood up {stood}, still riding after 5 s {rode}   {:.1?}", tried.len(), tried.iter().map(|r| r.0).collect::<Vec<_>>());
+        // (what the game lets go by mostly throws them, but it is theirs to try)
+        assert!(stood * 10 >= tried.len() * 8 && !tried.is_empty(), "{kind}");
+        assert!(rode * 10 >= tried.len() * 7 || kind.contains("let go by"), "{kind}");
+    }
+}
+
+/// Whoever asks for a wave gets one of the next few, on seas of every size, and not only the best of a set.
+#[test]
+fn few_waves_are_let_by() {
+    let play = |swell: usize, side: f64| -> (i32, i32) {
+        let mut s = surfwave_sim::surf::Surf::new(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data"), swell, 11);
+        s.side = side;
+        s.skip();
+        let (start, mut rides, mut by) = (s.t, 0, 0);
+        while s.t - start < 70.0 {
+            let asked = s.t;
+            let mut k = Keys { go: true, ..Default::default() };
+            while !s.riding() && s.surfer.end.is_none() && s.t - asked < 90.0 {
+                let was = s.t;
+                s.advance(1.0 / 60.0, Some(k));
+                k.go = false;
+                let z = s.surfer.pos.z;
+                by += s.waves.iter().filter(|w| w.breaks && (was..s.t).contains(&s.reef.break_point(w, z).1)).count() as i32;
+            }
+            rides += s.riding() as i32;
+            // off again after five seconds, to ask for the next from there
+            while s.surfer.end.is_some() || s.surfer.stage == Stage::Up || s.surfer.getting_on.is_some() {
+                if s.surfer.time_up() > 5.0 && s.surfer.end.is_none() {
+                    s.surfer.balance = -1.0;
+                }
+                s.advance(1.0 / 60.0, Some(Keys::default()));
+            }
+        }
+        (rides, by)
+    };
+    let play = &play;
+    let all: Vec<_> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = [3, 8, 9, 11].into_iter().flat_map(|swell| [1.0, -1.0].map(|side| (swell, side, sc.spawn(move || play(swell, side))))).collect();
+        jobs.into_iter().map(|(swell, side, j)| (swell, side, j.join().unwrap())).collect()
+    });
+    for (swell, side, (rides, by)) in &all {
+        println!("swell {swell} side {side:+}: {rides} rides, {by} waves went by");
+    }
+    let (rides, by) = all.iter().fold((0, 0), |a, r| (a.0 + r.2.0, a.1 + r.2.1));
+    println!("{rides} rides, {by} went by");
+    assert!(by * 10 < rides * 15, "{by} waves let by for {rides} rides");
+}
+
 /// Paddling goes where the player points, from any heading.
 #[test]
 fn paddles_where_pointed() {

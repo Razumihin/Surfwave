@@ -317,8 +317,11 @@ fn readout(s: Res<Session>, pad: Res<Pad>, diag: Res<DiagnosticsStore>, mut text
             format!("{}  >>\n{} to stop", if surf.flat() { "Too small to ride: waiting for bigger waves" } else { "Waiting for a good one" }, pad.about())
         } else if b.gliding() {
             "Up you get!".into()
+        } else if surf.daring {
+            "Going for it!".into()
         } else if surf.t - surf.passed < 3.0 {
-            "Letting that one go".into()
+            // it would most likely throw them, but they may try
+            if surf.at_hand().is_some() { format!("Letting that one go\n{} to stand up on it anyway", pad.go()) } else { "Letting that one go".into() }
         } else if surf.shallow() {
             "Too shallow to go further in".into()
         } else if !surf.going {
@@ -329,7 +332,7 @@ fn readout(s: Res<Session>, pad: Res<Pad>, diag: Res<DiagnosticsStore>, mut text
         } else if due > TURN_FROM {
             format!("Waiting for a good one... {due:.0}")
         } else {
-            "Here it comes!".into()
+            if surf.at_hand().is_some() { format!("Here it comes!\n{} to stand up yourself", pad.go()) } else { "Here it comes!".into() }
         };
         (line, now.as_str(), shout)
     };
@@ -358,6 +361,49 @@ fn bars(s: Res<Session>, window: Single<&Window>, mut q: Query<(&Bar, &mut Node,
 mod tests {
     use super::*;
     use surfwave_sim::{reef::{BREAKS_AT, Reef, side_of}, surfer::take_off_z};
+
+    /// The screen says when Space will stand them up, and Space does it.
+    #[test]
+    fn standing_up_is_offered_and_done() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        let mut world = World::new();
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<Pad>();
+        world.init_resource::<DiagnosticsStore>();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        world.insert_resource(Session { place: 0, surf: surfwave_sim::surf::Surf::new(&data, 3, 11), autopilot: false, paused: false, camera: 1, input: default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who: 0, fitting: false });
+        world.spawn((Text::default(), Readout));
+        let call = world.spawn((Text::default(), Call)).id();
+        let (mut said, mut offered) = (Vec::<String>::new(), false);
+        for n in 0..60 * 40 {
+            // one tap to ask for a wave, one when the screen offers to stand
+            let shown = world.get::<Text>(call).unwrap().0.clone();
+            let offer = shown.contains("SPACE to stand up");
+            let mut k = ButtonInput::<KeyCode>::default();
+            if n == 5 || offer && !offered {
+                k.press(KeyCode::Space);
+            }
+            if said.last() != Some(&shown) {
+                said.push(shown);
+            }
+            world.insert_resource(k);
+            world.run_system_once(crate::control::keys).unwrap();
+            let mut s = world.resource_mut::<Session>();
+            let input = s.input;
+            s.surf.frame(1.0 / 60.0, Some(input));
+            if offer && !offered {
+                offered = true;
+                assert!(s.surf.daring || s.surf.riding(), "{said:?}");
+            }
+            if s.surf.riding() {
+                break;
+            }
+            world.run_system_once(readout).unwrap();
+        }
+        println!("{said:#?}");
+        assert!(offered && world.resource::<Session>().surf.riding(), "{said:?}");
+    }
 
     /// The way back to the peak is watched from the air, not from inside a hill or a house.
     #[test]

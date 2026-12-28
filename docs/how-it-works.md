@@ -33,7 +33,10 @@ steep enough to slide down, too late and it throws you: a paddler has a window o
 going for a wave is one decision, and the surfer works out the rest: `Surf::go` rehearses different starting
 times and paddling strengths with the same physics as the ride and uses the one that ends best. Paddling can
 be up to four times as strong as a real surfer's when that is what it takes; the wave still has to pick the
-board up. A wave that cannot be made is let go by, and a surfer left alone holds their place in the lineup.
+board up. `Surf::choose` turns down only the smallest waves of a sea (`WORTH`) and those that no way of going for them
+makes. A wave that cannot be made is let go by, unless the player presses go with it right there (`Surf::at_hand`,
+`daring`): then they stand up as soon as the board is carried (`Surfer::can_stand`), and what comes of it is up to the
+physics. A surfer left alone holds their place in the lineup.
 Nothing in play cuts to another place or time. After a fall or a ride the surfer gets back on the board where they
 are (`Surf::mount`), and a wave can be caught at any station along the reef where rehearsal says so (`Surf::seek`).
 What would take minutes is shortened (`Trip`): a lull runs fast while the surfer sits still, and the long way back to
@@ -41,7 +44,8 @@ the peak is watched from a camera that stays where it is, with the surfer moved 
 camera that goes along would make it look as if the sea ran past them; that is also why the clock never runs fast
 while someone paddles close by. `Reef::hem` keeps everyone
 between the open sea and the shallows. `tests/staying.rs` plays sessions and fails if anyone jumps.
-`tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player.
+`tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player and counts
+the waves let by.
 
 ## Large waves
 

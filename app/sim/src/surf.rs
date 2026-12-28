@@ -7,7 +7,7 @@ use crate::{
     surfer::{Controls, End, Go, Keys, PADDLE_FROM, Stage, Surfer, TAKE_OFF_Z, TURN_FROM, outside, take_off_z},
 };
 use glam::{DVec3, Vec3};
-use std::{collections::VecDeque, path::Path};
+use std::{collections::VecDeque, path::Path, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 
 /// Ways to go for a wave that are weighed against each other: when to start, how much help.
 const LEADS: [f64; 7] = [8.5, 7.5, 6.5, 5.5, 4.5, 3.5, 2.5];
@@ -18,6 +18,12 @@ const RIDEABLE: std::ops::RangeInclusive<f64> = 1.5..=HIGHEST;
 /// Seconds in the lineup before the wave breaks, after a cut.
 pub const LINEUP_WAIT: f64 = 16.0;
 const LOOKAHEAD: f64 = 240.0;
+/// Waves lower than this share of the significant height are left for what comes behind them, if anything does.
+const WORTH: f64 = 0.5;
+/// Seconds before it breaks that a wave can still be turned for by someone who sits in the right place.
+const SOON: f64 = 6.0;
+/// Seconds before a wave breaks, and after, that the go key means to stand up on it.
+const AT_HAND: std::ops::Range<f64> = -1.0..3.5;
 /// Waits longer than this many seconds are run through fast, down to `READY`.
 const LONG_WAIT: f64 = TURN_FROM + 8.0;
 const READY: f64 = TURN_FROM + 2.5;
@@ -93,6 +99,8 @@ pub struct Surf {
     pub rate: f64,
     /// Going only as long as the player keeps paddling for the beach.
     by_hand: bool,
+    /// The player has said to stand up on the focus wave, whatever rehearsal thinks of it.
+    pub daring: bool,
     /// A direction still held from before the last decision does not call it off.
     deaf: bool,
     /// The go key was already down.
@@ -133,7 +141,7 @@ impl Surf {
         let board = surfer.board(&reef, 0.0);
         let who = figure(0);
         let body = Body::new(who, target(who, &surfer, board.1).0);
-        let mut s = Surf { reef, buoys, sea, title: String::new(), swell: None, t: 0.0, waves: VecDeque::new(), focus, surfer, body, going: false, side: RIGHT, station: (0.0, 0.0), post: TAKE_OFF_Z, trip: None, chosen: false, doubt: 0, rate: 1.0, by_hand: false, deaf: false, pressed: false, eager: false, passed: f64::MIN, plans: UNTRIED, turn: 0, board, water, since_end: 99.0, last: None, rides: 0, made: 0, cuts: 0, order: Order { height: 1.0, period: 12.0, direction: 0.0, sets: 0.5, wind: 0.45, peel: 1.0 } };
+        let mut s = Surf { reef, buoys, sea, title: String::new(), swell: None, t: 0.0, waves: VecDeque::new(), focus, surfer, body, going: false, side: RIGHT, station: (0.0, 0.0), post: TAKE_OFF_Z, trip: None, chosen: false, doubt: 0, rate: 1.0, by_hand: false, daring: false, deaf: false, pressed: false, eager: false, passed: f64::MIN, plans: UNTRIED, turn: 0, board, water, since_end: 99.0, last: None, rides: 0, made: 0, cuts: 0, order: Order { height: 1.0, period: 12.0, direction: 0.0, sets: 0.5, wind: 0.45, peel: 1.0 } };
         s.set_swell(swell, seed);
         s
     }
@@ -255,13 +263,13 @@ impl Surf {
         }
     }
 
-    /// Next wave worth riding at station `z` that can still be reached: at least 0.8 of the significant
-    /// height, else the best coming.
+    /// Next wave worth riding at station `z` that can still be reached: not one of the smallest of this sea
+    /// (`WORTH`), else the best coming.
     fn best(&self, z: f64, notice: f64) -> Wave {
         let due = |w: &Wave| self.reef.break_point(w, z).1 - self.t;
         let coming = || self.waves.iter().filter(|w| w.breaks && due(w) > notice);
         // a good one that can be ridden, before long; then any good one
-        let good = |w: &&Wave| w.h > 0.8 * self.sea.hs_reef;
+        let good = |w: &&Wave| w.h > WORTH * self.sea.hs_reef;
         let good = coming().find(|w| good(w) && RIDEABLE.contains(&w.h)).or_else(|| coming().take(12).filter(|w| RIDEABLE.contains(&w.h)).max_by(|a, b| a.h.total_cmp(&b.h))).or_else(|| coming().find(good));
         let best = good.or_else(|| coming().max_by(|a, b| a.h.total_cmp(&b.h)));
         *best.unwrap_or(self.waves.back().unwrap())
@@ -271,19 +279,35 @@ impl Surf {
     fn choose(&self, z: f64, notice: f64) -> Option<Wave> {
         let (first, due) = (self.best(z, notice), |w: &Wave| self.reef.break_point(w, z).1);
         let mut next: Vec<Wave> = self.waves.iter().filter(|w| w.breaks && due(w) - self.t > notice && RIDEABLE.contains(&w.h) && **w != first).copied().collect();
-        // the sets of a big sea before the small waves between them
-        next.sort_by_key(|w| w.grown == 1.0 && first.grown > 1.0);
+        // the smallest only if nothing else will do
+        next.sort_by_key(|w| w.h <= WORTH * self.sea.hs_reef);
         let works = |w: &Wave| {
             let t = due(w) - TURN_FROM;
-            let s = Surfer::lineup(&self.reef, *w, self.reef.break_point(w, z).0 - outside(w), z, t);
-            // more than one start has to work, so that it does not hang on perfect timing
-            let (leads, helps) = if w.grown > 1.0 { (&LEADS[1..], &HELPS[..3]) } else { (&LEADS[..4], &HELPS[..2]) };
-            let s = &s;
+            // one that is nearly there has to be caught from where they are now
+            let (s, t) = if t < self.t { (self.surfer.clone(), self.t) } else { (Surfer::lineup(&self.reef, *w, self.reef.break_point(w, z).0 - outside(w), z, t), t) };
+            // Any one start will do: `weigh` keeps looking for the best until the wave is there, and lets it go by
+            // if none is left.
+            let (s, found) = (&s, &AtomicBool::new(false));
             // side by side: this happens in the middle of a frame
             std::thread::scope(|sc| {
-                let tries: Vec<_> = leads.iter().map(|l| sc.spawn(move || helps.iter().any(|h| s.rehearse(&self.reef, w, t, Go { lead: *l, help: *h }) > 1.0))).collect();
-                tries.into_iter().map(|j| j.join().unwrap()).filter(|ok| *ok).count() >= 2
-            })
+                for lead in LEADS {
+                    sc.spawn(move || {
+                        // hardest first: a wave that cannot be caught so is not caught with less
+                        for help in HELPS.into_iter().rev() {
+                            if found.load(Relaxed) {
+                                return;
+                            }
+                            let score = s.rehearse(&self.reef, w, t, Go { lead, help });
+                            if score > 0.0 {
+                                found.store(true, Relaxed);
+                            } else if score <= -2.0 {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            found.load(Relaxed)
         };
         std::iter::once(first).chain(next).take(10).find(works)
     }
@@ -339,7 +363,7 @@ impl Surf {
         let who = self.body.who;
         self.body = Body::new(who, target(who, &self.surfer, self.board.1).0);
         self.since_end = 99.0;
-        self.going = false;
+        (self.going, self.daring) = (false, false);
         (self.trip, self.rate, self.doubt, self.post, self.chosen) = (None, 1.0, 0, z, true);
         self.station = (x, z);
         self.cuts += 1;
@@ -370,7 +394,8 @@ impl Surf {
             return;
         }
         self.feed();
-        let notice = |s: &Self| s.time_to_go() + READY + 4.0;
+        // sitting there already they can have one that is nearly there
+        let notice = |s: &Self| if s.to_go() < 8.0 { SOON } else { s.time_to_go() + READY };
         let mut found = self.choose(z, notice(self));
         if found.is_none() && z != peak {
             self.post = peak;
@@ -491,8 +516,8 @@ impl Surf {
         self.body.take_hold(back * turn, back * (hips - self.board.0) - Vec3::Y * RIDER_UP);
         self.eager = false;
         self.station = (self.surfer.pos.x, self.surfer.pos.z);
-        self.going = false;
-        self.aim(self.best(self.surfer.pos.z, 9.0));
+        (self.going, self.daring) = (false, false);
+        self.aim(self.best(self.surfer.pos.z, SOON));
     }
 
     /// Rehearse ways to go for the focus wave. One or two are tried each step, so the choice keeps up with
@@ -526,10 +551,16 @@ impl Surf {
     fn go(&mut self) -> Controls {
         self.weigh();
         let (go, score) = self.way();
+        if self.daring {
+            // with all they have if no way was found
+            let go = if score > 0.0 { go } else { Go { lead: f64::MAX, help: 1.8 } };
+            let c = self.surfer.catch(&self.reef, &self.focus, self.t, self.post, go);
+            return Controls { stand: self.surfer.can_stand(), ..c };
+        }
         // out of place for this one: let it go by and be ready for the next
         if (0.0..3.0).contains(&self.due()) && !self.surfer.gliding() && score < 0.0 && score > f64::MIN {
             self.passed = self.t;
-            self.aim(self.best(self.post, TURN_FROM));
+            self.aim(self.best(self.post, SOON));
             self.chosen = false;
         } else if self.due() > LONG_WAIT && self.t - self.passed > 2.5 {
             if !self.chosen {
@@ -541,14 +572,28 @@ impl Surf {
         self.surfer.catch(&self.reef, &self.focus, self.t, self.post, go)
     }
 
+    /// The wave that is about to break where the surfer lies, for them to stand up on if they say so.
+    pub fn at_hand(&self) -> Option<Wave> {
+        let p = self.surfer.pos;
+        let due = |w: &Wave| self.reef.break_point(w, p.z).1 - self.t;
+        let there = |w: &&Wave| w.breaks && AT_HAND.contains(&due(w)) && (-4.0..40.0 * w.grown).contains(&(p.x - self.reef.crest_x(w, p.z, self.t)));
+        self.waves.iter().filter(there).min_by(|a, b| due(a).abs().total_cmp(&due(b).abs())).copied().filter(|_| self.surfer.stage == Stage::Prone && self.surfer.end.is_none())
+    }
+
     /// What a player lying on the board wants. Going for a wave is one decision, made with the go key;
-    /// pointing anywhere calls it off. Paddling for the beach as the wave comes gets help with it.
+    /// pointing anywhere calls it off. Paddling for the beach as the wave comes gets help with it. The go key with
+    /// the wave right there stands up on it, be it one that the game would let go by.
     fn lying(&mut self, k: Keys) -> Controls {
         let (x, z) = k.toward;
+        let p = self.surfer.pos;
         let pointing = x != 0.0 || z != 0.0;
         let beach = x > 0.7 * x.hypot(z);
         self.deaf &= pointing;
-        if k.go && !self.pressed && (!self.going || self.by_hand) {
+        let here = self.at_hand().filter(|_| k.go && !self.pressed && (self.going || beach || self.t - self.passed < 3.0));
+        if let Some(w) = here {
+            self.aim(w);
+            (self.going, self.by_hand, self.daring, self.post, self.deaf) = (true, false, true, p.z, pointing);
+        } else if k.go && !self.pressed && (!self.going || self.by_hand) {
             self.deaf = pointing;
             self.want();
         } else if self.going && !self.surfer.gliding() && if self.by_hand { !beach } else { pointing && !self.deaf && !(beach && self.due() < PADDLE_FROM + 1.0) } {
@@ -564,7 +609,7 @@ impl Surf {
         if self.going && !k.crouch {
             return self.go();
         }
-        let p = self.surfer.pos;
+        self.daring = false;
         let mut k = k;
         if pointing {
             self.station = (p.x, p.z);
@@ -611,8 +656,8 @@ impl Surf {
                 self.water.rebase(&self.reef, &self.surfer, self.t);
             }
             if self.due() < -4.0 {
-                self.aim(self.best(self.surfer.pos.z, 9.0));
-                self.chosen = false;
+                self.aim(self.best(self.surfer.pos.z, SOON));
+                (self.chosen, self.daring) = (false, false);
             }
         }
         let going = self.surfer.end.is_none();
@@ -647,7 +692,7 @@ impl Surf {
         }
         if prone && self.surfer.stage == Stage::Up {
             self.focus = self.surfer.wave;
-            self.going = false;
+            (self.going, self.daring) = (false, false);
         }
         if going {
             if let Some(e) = self.surfer.end {
