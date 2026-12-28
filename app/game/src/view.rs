@@ -16,6 +16,8 @@ use surfwave_sim::{
 pub const CAMERAS: usize = 6;
 /// Looking over the break from the lagoon, to judge the waves.
 const LAB: usize = CAMERAS + 1;
+/// Four views of the breaking wave itself, from places that grow with it: for `--shots`.
+pub const INSPECT: usize = CAMERAS + 2;
 const BARS: usize = 40;
 
 #[derive(Component)]
@@ -161,6 +163,14 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
         // close-up from the water
         5 => (p + vec3(2.1, 0.75, 1.9), p + vec3(-0.05, if lying { 0.3 } else { 0.62 }, -0.05), 50.0),
         LAB => (v(reef.edge(20.0) + 175.0, 30.0, 75.0), v(reef.edge(-40.0) + 25.0, 0.0, -45.0), 60.0),
+        m if m >= INSPECT => {
+            // from where the lip lands
+            let z = reef.pocket_z(f, surf.t - reef.lip_time(f));
+            let o = v(reef.lip_x(f, z), 0.0, z);
+            let (a, b) = [((14.0, 2.0, 10.0), (-4.0, 1.6, -2.0)), ((4.0, 1.4, 20.0), (-2.0, 1.4, 0.0)), ((24.0, 3.0, -14.0), (0.0, 1.4, -26.0)), ((22.0, 15.0, 14.0), (0.0, 0.0, -8.0))][(m - INSPECT).min(3)];
+            let at = |q: (f32, f32, f32)| o + vec3(q.0, q.1, q.2) * k;
+            (at(a), at(b), 55.0)
+        }
         // lineup
         _ => (p + vec3(6.2, 2.1, 3.6), p + vec3(-5.0, 0.5, -1.6), 60.0),
     };
@@ -190,7 +200,7 @@ pub fn move_camera(s: Res<Session>, time: Res<Time>, mut cam: Single<(&mut Trans
     let moved = p - *was;
     *was = p;
     let cut = cut || (mode == LAB) != was_lab;
-    let fixed = cut || mode == 2 || mode == 4 || mode == LAB;
+    let fixed = cut || mode == 2 || mode == 4 || mode >= LAB;
     let at = if fixed { pos } else { (t.translation + moved).lerp(pos, ease) };
     *aim = if fixed { look } else { (*aim + moved).lerp(look, ease * 1.3) };
     **t = Transform::from_translation(dry(at)).looking_at(*aim, Vec3::Y);

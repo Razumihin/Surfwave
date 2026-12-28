@@ -48,6 +48,7 @@ struct WaterParams {
     sea: Vec4,
     bed: Vec4,
     run: Vec4,
+    sun: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
@@ -373,7 +374,7 @@ fn info(reef: &Reef, w: Option<&Wave>, t: f64) -> WaveInfo {
         // times are relative to now, so f32 stays precise however long the session runs
         a: vec4(w.layer as f32, w.s as f32, (w.t - t) as f32, w.p as f32),
         b: vec4(w.c0 as f32, w.c1 as f32, (w.y * env) as f32, w.row_max as f32),
-        x: vec4(reef.layers[w.layer].crest_x as f32, reef.layers[w.layer].land as f32, 0.0, 0.0),
+        x: vec4(reef.layers[w.layer].crest_x as f32, reef.layers[w.layer].land as f32, w.at as f32, w.grown as f32),
     }
 }
 
@@ -401,7 +402,7 @@ fn update_water(s: Res<Session>, time: Res<Time>, mut gone: Local<f32>, mut slot
         let at = |k: Option<usize>| info(reef, k.and_then(|k| live.get(k)).copied(), surf.t);
         let z = surf.surfer.pos.z;
         let pocket = reef.pocket_z(live[i], surf.t);
-        let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 { 0.5 * (z + pocket) } else { z };
+        let shift = if slot.0 > 0 { 0.0 } else if (z - pocket).abs() < 18.0 * live[i].grown { 0.5 * (z + pocket) } else { z };
         m.params = WaterParams {
             waves: [at(Some(i)), at(i.checked_sub(1)), at(Some(i + 1)), at(i.checked_sub(2))],
             chop: surf.sea.chop.map(Vec4::from_array),
@@ -410,6 +411,7 @@ fn update_water(s: Res<Session>, time: Res<Time>, mut gone: Local<f32>, mut slot
             r: vec4(Z0 as f32, DZ as f32, surf.surfer.pos.z as f32, surf.t as f32),
             bed: vec4(reef.toe as f32, 0.65 / reef.slope as f32, if reef.kind.shore.is_empty() { 0.16 } else { 0.06 }, if surf.surfer.fall.is_some() { 1.0 } else { surf.surfer.speed_water as f32 }),
             run: vec4(track.x, track.y, *gone, 0.0),
+            sun: PLACES[s.place].light.sun.normalize().extend(0.0),
             sea: vec4(PLACES[s.place].sea[0], PLACES[s.place].sea[1], PLACES[s.place].sea[2], (slot.0 == 0 && own) as u8 as f32),
             // only the ridden wave carries live water
             live: if slot.0 == 0 { vec4(surf.water.row0 as f32 * H, H, N as f32, SPAN as f32) } else { Vec4::ZERO },
@@ -448,22 +450,22 @@ fn update_spray(s: Res<Session>, q: Single<&MeshMaterial3d<SprayMaterial>, With<
     let l = &reef.layers[f.layer];
     let z = landing(f);
     // the top of the wave from well ahead of the break to where it has long come down
-    let (first, apart) = (z - 75.0, 110.0 / (PLACES_ALONG - 1) as f64);
+    let (first, apart) = (z - 75.0 * f.grown, 110.0 * f.grown / (PLACES_ALONG - 1) as f64);
     let crest = std::array::from_fn(|i| {
         let z = first + i as f64 * apart;
         let x = reef.crest_x(f, z, surf.t);
         // seconds since it stood upright here
-        let since = surf.t - f.t - reef.delay(f, z);
+        let since = (surf.t - f.t - reef.delay(f, z)) / f.grown.sqrt();
         let torn = smoothstep(-2.4, 0.2, since) * (1.0 - smoothstep(1.2, 5.0, since)) * smoothstep(1.0, 2.6, f.h);
-        vec4(x as f32, reef.height(f, x, z, surf.t) as f32, torn as f32, 0.0)
+        vec4(x as f32, reef.height(f, x, z, surf.t) as f32, torn as f32, f.grown as f32)
     });
     if let Some(mut m) = mats.get_mut(&q.0) {
         m.params = SprayParams {
             a: vec4(f.layer as f32, f.s as f32, (f.t - surf.t) as f32, f.p as f32),
             b: vec4(f.c0 as f32, l.crest_x as f32, reef.vert as f32, l.land as f32),
-            p: vec4(reef.tunit as f32, reef.dt as f32, D as f32, on as u8 as f32),
+            p: vec4(reef.tunit as f32, reef.dt as f32, D as f32, if on { f.at as f32 } else { 0.0 }),
             q: vec4(Z0 as f32, DZ as f32, reef.track_count as f32, (reef.segments * 100 + reef.segment_rows) as f32),
-            r: vec4(z as f32, SPRAY_REACH, l.tracks_from as f32, surf.t as f32),
+            r: vec4(z as f32, SPRAY_REACH * f.grown as f32, l.tracks_from as f32, surf.t as f32),
             c: vec4(first as f32, apart as f32, 5.0, BLOWN as f32),
             crest,
         };

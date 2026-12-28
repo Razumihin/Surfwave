@@ -47,7 +47,7 @@ surfer's own, so from a camera in front of them they look swapped.
 | Shift | duck dive | crouch; release in a turn to pump |
 
 Paddling for the beach as a wave arrives also catches it; paddling any other way calls it off. P watches the
-autopilot (any playing key takes over again), C camera, N next set wave, V fly over the scenery, 1-3 measured swell, 4-6 ideal swell,
+autopilot (any playing key takes over again), C camera, N next set wave, V fly over the scenery, 1-3 measured swell, 4-7 ideal swell,
 Tab pause, Esc menu.
 
 ## Wave lab
@@ -58,7 +58,7 @@ the speed of time, with the break in view. Drag them or use the arrow keys; L ag
 - Peel reshapes the reef edge (`Reef::shape`): below about 70 % with the swell against the ride, the wall comes
   down at once and there is nothing to ride. The surfer lets such waves go by.
 - Period sets spacing and how much the swell grows over the reef, not the shape of the breaking wave: that comes
-  from the solved library, which was made for one reef slope and waves up to 4.6 m.
+  from the solved library, which was made for one reef slope. Waves over 4.6 m are its largest ones scaled up, to 9 m.
 - Wind chop is only drawn; the board does not feel it.
 
 ## Places

@@ -19,6 +19,11 @@ struct Ride {
     end_z: f64,
 }
 
+/// The prototype cut higher waves down to what fits the reef; here they break further out (tests/large.rs).
+fn as_in_godot(a: Arrival) -> Arrival {
+    Arrival { h: a.h.min(0.76 * D), ..a }
+}
+
 /// The original point board on the same waves must repeat the Godot rides: this checks the
 /// reef, wave library and sampling.
 #[test]
@@ -28,7 +33,7 @@ fn rides_match_godot() {
     let rides: Vec<Ride> = serde_json::from_str(include_str!("godot_rides.json")).unwrap();
     let mut worst: f64 = 0.0;
     for (n, r) in rides.iter().enumerate() {
-        let w = reef.make_wave(&r.wave);
+        let w = reef.make_wave(&as_in_godot(r.wave));
         let mut t = w.t;
         let mut s = Surfer::take_off(&reef, w, t);
         let (mut k, mut path) = (0, vec![]);
@@ -101,7 +106,7 @@ fn board_rides_recorded_waves() {
     let rides: Vec<Ride> = serde_json::from_str(include_str!("godot_rides.json")).unwrap();
     let (mut made, mut before) = (0, 0);
     for (n, r) in rides.iter().enumerate() {
-        let w = reef.make_wave(&r.wave);
+        let w = reef.make_wave(&as_in_godot(r.wave));
         let mut s = surfer::Surfer::take_off(&reef, w, w.t);
         let mut live = surfwave_sim::patch::Patch::new(&reef, &s, w.t);
         let (mut pull, mut high) = (0.0, 0f32);

@@ -29,6 +29,21 @@ be up to four times as strong as a real surfer's when that is what it takes; the
 board up. A wave that cannot be made is let go by, and a surfer left alone holds their place in the lineup.
 `tests/takeoff.rs` maps the window for an unaided paddler and plays the game as several kinds of player.
 
+## Large waves
+
+The reefs were solved with 6 m of water at their foot, which lets by waves of up to 4.6 m. A higher one breaks the same
+way in deeper water, further out. The equations do not care about size (Froude), so `Reef::make_wave` takes the largest
+solved wave and scales everything: lengths by `grown`, times and speeds by its root. It ends at 9 m (`HIGHEST`), about
+the size of Pipeline's second reef on a big day. `tests/large.rs` holds it to that.
+
+- What does not scale has to be added, or a large wave looks like a small one seen from close by. In `water.wesl`:
+  ribs on the face, larger billows in the foam. In `spray.wesl`: larger clouds of mist, but drops of the same size.
+- The teeth of broken water along the crest get longer with the wave, or its splash stands up in spires.
+- A large wave is faster than the ones around it only where it was solved. Outside that it eases to their speed
+  (`Reef::run_on`); on the reef flat its bore may still run down a small one and swallows it (`sea_share`).
+- No arms can catch such a wave. The help with paddling grows with it, as if a jet ski gave a tow, and one waits
+  further out (`outside`). At Grindavik most of the large ones close out on the fast section.
+
 ## How the live water works
 
 A full 3D particle simulation was measured first (`cargo run -p gpubench`): on an M4, 7 m3 of water at
@@ -108,6 +123,8 @@ crawl or flash as the mesh moves. Detail that a mesh drops because it is too wid
 - The board's foam trails behind it in threads, along the way it has come (`run`).
 - As the lip lands, the points of the outline take new places within a few rows, which kinks its edge. `corner` averages
   them over a short stretch of the crest (`landing`), and the edge of the lip is torn into fingers (`tip`).
+- The hollow wall is a mirror bent round the tube, which would draw the sun as one hard white line along it. So `corner`
+  finds what of it lies in the shade of the lip (`shaded`), and ripples too small to see count as roughness there too.
 - Under a lip that is coming down, the water mirrors only the open end of the tube, and foam is lit through green water.
 
 - The water is drawn after the board and the surfer, over a picture of them (Bevy's transmission pass) and knowing how
@@ -196,7 +213,7 @@ view of model 8.
 ## Known limits
 
 The coral reef is fictional and is turned to face each buoy's average swell. Waves over 4.6 m
-are capped to the largest shape in the library. Each spectral wave becomes a solitary wave of the same
+all have the largest shape in the library, scaled, and end at 9 m. Each spectral wave becomes a solitary wave of the same
 height, so period sets the timing but not the shape. The whitewater is
 solved in cross-section: its raggedness along the crest is added, not simulated.
 Slices do not exchange water along the crest and waves do not interact. The board stays on the surface (no airs). The live water covers 9 m around the board, does not change the big wave.

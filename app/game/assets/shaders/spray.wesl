@@ -8,11 +8,11 @@ import bevy_pbr::render::mesh_view_bindings::view;
 struct Spray {
     a: vec4<f32>, // layer, scale, break time from now, along-reef slowness
     b: vec4<f32>, // speed before, solver x of the crest, row of "vertical", landing row
-    p: vec4<f32>, // tunit, dt, D, strength
+    p: vec4<f32>, // tunit, dt, D, where it breaks in metres from the edge (0 = no spray)
     q: vec4<f32>, // reef z0, reef dz, droplets, 100 * segments + rows per segment
     r: vec4<f32>, // where the lip lands (z), length of reef covered, first track row, session time
     c: vec4<f32>, // z of the first place in `crest`, how far they lie apart, wind out to sea, quads for the spindrift
-    crest: array<vec4<f32>, 48>, // the top of the wave along the reef: x, y, how hard the wind tears at it
+    crest: array<vec4<f32>, 48>, // the top of the wave along the reef: x, y, how hard the wind tears at it; how many times larger it is than fits the reef
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> s: Spray;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> tracks: array<u32>;
@@ -37,7 +37,7 @@ fn edge(z: f32) -> f32 {
     let i = u32(f);
     return mix(reef[i], reef[i + 1u], f - f32(i));
 }
-fn rag(z: f32) -> f32 { return 2.6 * sin(z * 1.9) + 1.6 * sin(z * 4.3 + 1.0) + 2.2 * sin(z * 0.83 + 2.0); }
+fn rag(z_in: f32) -> f32 { let z = z_in / s.crest[0].w; return 2.6 * sin(z * 1.9) + 1.6 * sin(z * 4.3 + 1.0) + 2.2 * sin(z * 0.83 + 2.0); }
 fn point(seg: u32, row: u32, k: u32) -> vec3<f32> { // solver x, y, visibility
     let n = u32(s.q.z);
     let segs = u32(s.q.w) / 100u;
@@ -122,8 +122,9 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     let d = mix(a, b, fract(f));
     let scale = s.p.z * s.a.y;
     let puff = step(0.78, g.z); // some are fine mist, the rest little bursts of drops
-    let size = mix(0.08 + 0.20 * h.y * h.y, 0.45 + 0.85 * h.y, puff) * sqrt(s.a.y);
-    var p = vec3<f32>((d.x - s.b.y) * scale + s.b.y * s.p.z + e, d.y * scale, z);
+    // drops are drops however high the wave, but its clouds of mist are larger
+    let size = mix(0.08 + 0.20 * h.y * h.y, (0.45 + 0.85 * h.y) * sqrt(s.crest[0].w), puff) * sqrt(s.a.y);
+    var p = vec3<f32>((d.x - s.b.y) * scale + s.p.w + e, d.y * scale, z);
     p += (hash(vec3<f32>(v.x, floor(turn) % 997.0, 2.0)) - 0.5) * vec3<f32>(0.45, 0.30, 0.0);
     // Drops too fine for the simulation are thrown off its splashes: each hops up and over from
     // its source, higher where the water is moving fast and soon after the impact.
@@ -142,7 +143,7 @@ fn vertex(@location(0) v: vec3<f32>) -> Out {
     p += right * v.y * size + up * v.z * (size + speed * 0.010 * (1.0 - puff));
     o.seed = vec3<f32>(g.xy * 97.0, puff);
     o.clip = position_world_to_clip(p);
-    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.085, puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
+    o.alpha = smoothstep(0.01, 0.15, d.z) * (1.0 - hop * hop) * mix(0.95, 0.085 + 0.03 * (s.crest[0].w - 1.0), puff) * smoothstep(segs * rows, segs * rows - 40.0, t) * smoothstep(0.0, 1.5, f) * smoothstep(rows, rows - 1.5, f);
     return o;
 }
 @fragment

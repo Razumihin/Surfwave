@@ -30,6 +30,13 @@ pub struct Break {
     pub shore: &'static [(f64, f64)],
 }
 
+/// Depth over the reef flat, as a share of `D`.
+const FLAT: f64 = 0.35;
+/// Steepest wave the foot of the reef lets by, as a share of `D`; a higher one has broken further out.
+const FULL: f64 = 0.76;
+/// The highest wave there is, m from trough to crest. Beyond, one reef is not enough to describe the sea.
+pub const HIGHEST: f64 = 9.0;
+
 /// Where waves break, metres shoreward of the edge line, for a middling wave.
 pub const BREAKS_AT: f64 = 135.0;
 
@@ -192,6 +199,10 @@ pub struct Wave {
     pub layer: usize,
     /// Froude scale applied to the library wave.
     pub s: f64,
+    /// How many times higher than a wave that fits the reef as it was solved, at least 1.
+    pub grown: f64,
+    /// Where the front goes vertical, m shoreward of the reef edge.
+    pub at: f64,
     /// Time the front goes vertical at z = 0.
     pub t: f64,
     /// Along-reef slowness, s/m.
@@ -308,28 +319,49 @@ impl Reef {
 
     /// Turn one arrival (crest over the reef foot at `d.t`) into a library wave.
     pub fn make_wave(&self, d: &Arrival) -> Wave {
-        let h0 = (d.h / D).min(0.76);
+        let h0 = (d.h / D).min(FULL);
         let off = |l: &Layer| (h0 / l.h).ln().abs();
         let layer = (0..self.layers.len()).min_by(|&a, &b| off(&self.layers[a]).total_cmp(&off(&self.layers[b]))).unwrap();
         let l = &self.layers[layer];
         let s = (h0 / l.h).clamp(0.80, 1.12);
+        // A higher wave breaks the same way in deeper water, further out: the whole solution grows, times and
+        // speeds with it (Froude). It has shoaled less by then, by the fourth root of the depth (Green).
+        let grown = (d.h / D / FULL).max(1.0).powf(0.8).min(HIGHEST / (l.h * s * D));
+        let s = s * grown;
+        let at = self.breaks_at(l, grown) * D;
         let breaks = h0 >= 0.27; // smaller swells roll over the reef intact
         let y = if breaks { 1.0 } else { h0 / (l.h * s) };
         let c0 = l.c0 * self.vunit * s.sqrt();
         Wave {
             layer,
             s,
-            t: d.t + (l.crest_x - self.toe) * D / c0,
+            grown,
+            at,
+            t: d.t + (at - self.toe * D) / c0,
             p: d.p.clamp(-0.05, 0.05),
             c0,
             c1: if breaks { l.c * self.vunit * s.sqrt() } else { c0 },
             breaks,
             row_max: if breaks { self.rows as f64 - 1.001 } else { self.vert - 40.0 },
             y,
-            h: d.h,
+            h: if grown > 1.0 { l.h * s * D } else { d.h },
             period: d.period,
             crest_h: l.crest_y * D * s * y,
         }
+    }
+
+    /// Where a wave of layer `l` goes vertical, in depths, when it is `grown` times what fits this reef:
+    /// as far past the point where the slope is as deep as the scaled reef flat.
+    fn breaks_at(&self, l: &Layer, grown: f64) -> f64 {
+        let run = (1.0 - FLAT) / self.slope;
+        let rise = ((1.0 - FLAT * grown) / (1.0 - FLAT)).clamp(0.0, 1.0);
+        // the bed of the solver (core.hpp) turned round
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..30 {
+            let t: f64 = 0.5 * (lo + hi);
+            if t * t * t * (t * (6.0 * t - 15.0) + 10.0) < rise { lo = t } else { hi = t }
+        }
+        if grown > 1.0 { self.toe + hi * run + (l.crest_x - self.toe - run) * grown } else { l.crest_x }
     }
 
     pub fn delay(&self, w: &Wave, z: f64) -> f64 {
@@ -343,6 +375,8 @@ impl Reef {
         let row = self.even_row(w, z, t);
         // broken water is ragged along the crest: stations run a little early or late
         let land = self.layers[w.layer].land;
+        // (longer ones on a larger wave: teeth of the same length would stand up as spires)
+        let z = z / w.grown;
         let rag = 2.6 * (z * 1.9).sin() + 1.6 * (z * 4.3 + 1.0).sin() + 2.2 * (z * 0.83 + 2.0).sin();
         row + rag * smoothstep(land, land + 24.0, row)
     }
@@ -368,10 +402,21 @@ impl Reef {
         0.5 * (lo + hi)
     }
 
-    /// Library x -> world x relative to the reef edge.
-    fn wx(&self, w: &Wave, x: f64, row: f64, r: f64) -> f64 {
+    /// Metres a wave runs in `rows` before or after the solved ones, at `speed` where they end. A large one
+    /// eases to the speed of the others, or it would run into the wave ahead, far out or on the reef flat; and
+    /// far out its crest is as straight as theirs, whatever the reef's `edge` here.
+    fn run_on(&self, w: &Wave, rows: f64, speed: f64, edge: f64) -> f64 {
+        let ease = if rows < 0.0 { 120.0 } else { 80.0 }; // rows
+        let easy = 1.0 / w.grown.sqrt();
+        let eased = ease * (1.0 - (-rows.abs() / ease).exp()) * rows.signum();
+        let straight = if rows < 0.0 { edge * eased / ease * (1.0 - easy) } else { 0.0 };
+        (rows * easy + eased * (1.0 - easy)) * self.dt * self.tunit * w.s.sqrt() * speed + straight
+    }
+
+    /// Library x -> world x, where the reef has this `edge`.
+    fn wx(&self, w: &Wave, x: f64, row: f64, r: f64, edge: f64) -> f64 {
         let xr = self.layers[w.layer].crest_x;
-        (x - xr) * D * w.s + xr * D + (row - r) * self.dt * self.tunit * w.s.sqrt() * if row < r { w.c0 } else { w.c1 }
+        (x - xr) * D * w.s + w.at + self.run_on(w, row - r, if row < r { w.c0 } else { w.c1 }, edge) + edge
     }
 
     /// Surface point `i` (fractional index along the profile) of wave `w` at station `z`.
@@ -403,7 +448,7 @@ impl Reef {
         let v = self.vunit * w.s.sqrt() * w.y;
         let f = |k: usize| self.b[k][1] + (self.b[k + 1][1] - self.b[k][1]) * fi as f32;
         let foam = f(k) + (f(k + self.n) - f(k)) * fr as f32;
-        (Point { x: self.wx(w, q[0], row, r) + self.edge(z), y: q[1] * D * w.s * w.y, u: q[2] * v, v: q[3] * v }, foam)
+        (Point { x: self.wx(w, q[0], row, r, self.edge(z)), y: q[1] * D * w.s * w.y, u: q[2] * v, v: q[3] * v }, foam)
     }
 
     /// Fast access to the table points of one slice: call the result with an index.
@@ -417,7 +462,7 @@ impl Reef {
             let k = (w.layer * self.rows + r0) * self.n;
             let (now, next) = (&self.a[k..k + self.n], &self.a[k + self.n..k + 2 * self.n]);
             let (foam, later) = (&self.b[k..k + self.n], &self.b[k + self.n..k + 2 * self.n]);
-            let shift = (self.wx(w, 0.0, row, r) + self.edge(z)) as f32;
+            let shift = self.wx(w, 0.0, row, r, self.edge(z)) as f32;
             move |i: usize| {
                 let q: [f32; 4] = std::array::from_fn(|c| now[i][c] + (next[i][c] - now[i][c]) * fr);
                 (foam[i][1] + (later[i][1] - foam[i][1]) * fr, [q[0] * scale + shift, q[1] * high, q[2] * v, q[3] * v])
@@ -466,7 +511,7 @@ impl Reef {
         let r = row.clamp(0.0, w.row_max);
         let k = w.layer * self.rows + r as usize;
         let (a, b) = (self.crest[k] as f64, self.crest[k + 1] as f64);
-        self.wx(w, a + (b - a) * r.fract(), row, r) + self.edge(z)
+        self.wx(w, a + (b - a) * r.fract(), row, r, self.edge(z))
     }
 
     /// `crest` for drawing: where neighbouring waves share out the sea between them. In broken water
@@ -508,12 +553,12 @@ impl Reef {
 
     /// Where along x wave `w` first goes vertical at station z, and when.
     pub fn break_point(&self, w: &Wave, z: f64) -> (f64, f64) {
-        (self.layers[w.layer].crest_x * D + self.edge(z), w.t + self.delay(w, z))
+        (w.at + self.edge(z), w.t + self.delay(w, z))
     }
 
     /// Where the lip touches down at station z.
     pub fn lip_x(&self, w: &Wave, z: f64) -> f64 {
-        self.wx(w, self.layers[w.layer].tip_x, 0.0, 0.0) + self.edge(z)
+        self.wx(w, self.layers[w.layer].tip_x, 0.0, 0.0, self.edge(z))
     }
 
     /// Centre of the hollow at station z while the wave is throwing: (x, y, half-width).
