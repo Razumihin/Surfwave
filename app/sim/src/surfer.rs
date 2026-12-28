@@ -38,6 +38,10 @@ pub const CROUCH_TRAVEL: f64 = 0.40;
 /// wave stands up to start paddling.
 pub const TAKE_OFF_Z: f64 = -65.0;
 pub const SIT_OUTSIDE: f64 = 24.0;
+/// The same for this wave: the higher it is, the further out it can be caught.
+pub fn outside(w: &Wave) -> f64 {
+    SIT_OUTSIDE * w.grown.sqrt()
+}
 pub const PADDLE_FROM: f64 = 7.5;
 /// Seconds before the wave breaks to be turning for the beach.
 pub const TURN_FROM: f64 = 11.0;
@@ -856,7 +860,7 @@ impl Surfer {
         let (at, when) = reef.break_point(wave, self.pos.z);
         let due = when - t;
         let turn_to = |h: f64| self.turn_to(h);
-        let spot = DVec3::new(at - SIT_OUTSIDE, 0.0, TAKE_OFF_Z);
+        let spot = DVec3::new(at - outside(wave), 0.0, TAKE_OFF_Z);
         let to = DVec3::new(spot.x - self.pos.x, 0.0, spot.z - self.pos.z);
         if due > TURN_FROM && self.under_lip(reef, t) {
             return Controls { dive: true, ..Default::default() };
@@ -878,7 +882,9 @@ impl Surfer {
         if due > go.lead {
             return Controls { lean: turn, sit: turn.abs() > 0.3, ..Default::default() };
         }
-        Controls { lean: turn * 0.6, stroke: 1.0, help: go.help, stand: self.gliding(), ..Default::default() }
+        // a higher wave runs faster, too fast for arms: then it is as if a jet ski gave them a tow
+        let help = (1.0 + go.help) * wave.grown - 1.0;
+        Controls { lean: turn * 0.6, stroke: 1.0, help, stand: self.gliding(), ..Default::default() }
     }
 
     /// Rehearse catching `wave` with this plan, from here to the first seconds on foot. Higher is
@@ -916,7 +922,8 @@ impl Surfer {
         let w = &self.wave;
         let k = 2.6 / w.crest_h; // same relative line on every wave size
         // judge the gap by where it will be shortly, as a surfer reads the section
-        let ahead = 9.2 * self.lead * k;
+        // (on a large wave there is more time to: about as much more as its lip takes to fall)
+        let ahead = 9.2 * self.lead * k * w.grown.sqrt();
         // on a slow section, being early means running out of slope: fade back toward the pocket
         let slow = ((self.aim - 0.023) / 0.10).clamp(0.0, 1.0);
         let fade = slow * ((self.lead - 0.75) * 1.8).clamp(0.0, 1.1);

@@ -2,22 +2,23 @@
 use crate::{
     body::{Body, PELVIS, figure, target},
     patch::Patch,
-    reef::{D, Reef, Wave, of_station},
+    reef::{D, HIGHEST, Reef, Wave, of_station},
     spectrum::{Buoy, Spectrum},
-    surfer::{Controls, End, Go, Keys, PADDLE_FROM, SIT_OUTSIDE, Stage, Surfer, TAKE_OFF_Z, TURN_FROM},
+    surfer::{Controls, End, Go, Keys, PADDLE_FROM, Stage, Surfer, TAKE_OFF_Z, TURN_FROM, outside},
 };
 use std::{collections::VecDeque, path::Path};
 
 /// Ways to go for a wave that are weighed against each other: when to start, how much help.
 const LEADS: [f64; 7] = [8.5, 7.5, 6.5, 5.5, 4.5, 3.5, 2.5];
 const HELPS: [f64; 4] = [0.0, 0.8, 1.8, 3.0];
-/// Heights that give a fair ride, m: smaller ones run out of push, larger ones throw too hard.
-const RIDEABLE: std::ops::Range<f64> = 1.5..3.9;
+/// Heights that can give a ride, m: smaller ones run out of push. Which of the larger ones throw too hard
+/// depends on how they peel, and shows in rehearsal.
+const RIDEABLE: std::ops::RangeInclusive<f64> = 1.5..=HIGHEST;
 /// Seconds in the lineup before the wave breaks, after a cut.
 pub const LINEUP_WAIT: f64 = 16.0;
 const LOOKAHEAD: f64 = 240.0;
 /// Deep-water Hs (m), Tp (s).
-const IDEAL: [(&str, f64, f64); 3] = [("Small", 1.2, 12.0), ("Solid", 1.8, 15.0), ("Big", 2.6, 18.0)];
+const IDEAL: [(&str, f64, f64); 4] = [("Small", 1.2, 12.0), ("Solid", 1.8, 15.0), ("Big", 2.6, 18.0), ("Huge", 4.6, 18.0)];
 
 const UNTRIED: [[f64; HELPS.len()]; LEADS.len()] = [[f64::MIN; HELPS.len()]; LEADS.len()];
 
@@ -214,13 +215,16 @@ impl Surf {
         self.pick(wait);
         // of the next few, the first that works out in rehearsal from the usual spot
         let (first, due) = (self.focus, |s: &Self, w: &Wave| s.reef.break_point(w, TAKE_OFF_Z).1);
-        let next: Vec<Wave> = self.waves.iter().filter(|w| w.breaks && due(self, w) - self.t > wait && RIDEABLE.contains(&w.h)).copied().collect();
+        let mut next: Vec<Wave> = self.waves.iter().filter(|w| w.breaks && due(self, w) - self.t > wait && RIDEABLE.contains(&w.h)).copied().collect();
+        // the sets of a big sea before the small waves between them
+        next.sort_by_key(|w| w.grown == 1.0 && first.grown > 1.0);
         let good = std::iter::once(first).chain(next.into_iter().filter(|w| *w != first)).take(10).find(|w| {
             let t = due(self, w) - TURN_FROM;
-            let x = self.reef.break_point(w, TAKE_OFF_Z).0 - SIT_OUTSIDE;
+            let x = self.reef.break_point(w, TAKE_OFF_Z).0 - outside(w);
             let s = Surfer::lineup(&self.reef, *w, x, TAKE_OFF_Z, t);
             // more than one start has to work, so that it does not hang on perfect timing
-            [8.5, 7.5, 6.5, 5.5].iter().filter(|l| s.rehearse(&self.reef, w, t, Go { lead: **l, help: 0.0 }) > 1.0 || s.rehearse(&self.reef, w, t, Go { lead: **l, help: 0.8 }) > 1.0).count() >= 2
+            let (leads, helps) = if w.grown > 1.0 { (&LEADS[1..], &HELPS[..3]) } else { (&LEADS[..4], &HELPS[..2]) };
+            leads.iter().filter(|l| helps.iter().any(|h| s.rehearse(&self.reef, w, t, Go { lead: **l, help: *h }) > 1.0)).count() >= 2
         });
         self.focus = good.unwrap_or(first);
         self.t = self.t.max(due(self, &self.focus) - wait);
@@ -239,7 +243,7 @@ impl Surf {
 
     /// Put the surfer in the lineup for the focus wave.
     fn place(&mut self) {
-        let x = self.reef.break_point(&self.focus, TAKE_OFF_Z).0 - SIT_OUTSIDE;
+        let x = self.reef.break_point(&self.focus, TAKE_OFF_Z).0 - outside(&self.focus);
         let w = self.under(x, TAKE_OFF_Z);
         self.surfer = Surfer::lineup(&self.reef, w, x, TAKE_OFF_Z, self.t);
         self.water = Patch::new(&self.reef, &self.surfer, self.t);

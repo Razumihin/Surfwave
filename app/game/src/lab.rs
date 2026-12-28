@@ -13,7 +13,7 @@ struct Dial {
     ends: (&'static str, &'static str),
 }
 const DIALS: [Dial; 7] = [
-    Dial { name: "Swell height", low: 0.5, high: 5.0, step: 0.1, show: |v| format!("{v:.1} m"), ends: ("small", "huge") },
+    Dial { name: "Swell height", low: 0.5, high: 6.0, step: 0.1, show: |v| format!("{v:.1} m"), ends: ("small", "huge") },
     Dial { name: "Period", low: 8.0, high: 20.0, step: 0.5, show: |v| format!("{v:.1} s"), ends: ("short, weak", "long, powerful") },
     Dial { name: "Direction", low: -40.0, high: 50.0, step: 2.0, show: |v| format!("{v:+.0} deg"), ends: ("against the ride: fast", "with the ride: slow") },
     Dial { name: "Sets", low: 0.0, high: 1.0, step: 0.05, show: |v| format!("{:.0} %", v * 100.0), ends: ("jumbled", "clean") },

@@ -8,7 +8,7 @@ import bevy_pbr::render::shadows::fetch_directional_shadow;
 struct WaveInfo {
     a: vec4<f32>, // library layer (-1 = none), scale, break time from now, along-reef slowness
     b: vec4<f32>, // speed before, speed after, height factor, last row
-    x: vec4<f32>, // solver x of the breaking crest, row where the lip lands
+    x: vec4<f32>, // solver x of the breaking crest, row where the lip lands, where it breaks in metres from the edge, how many times larger it is than fits the reef (at least 1)
 }
 struct Water {
     waves: array<WaveInfo, 4>,   // this wave, the one ahead (shoreward), the one behind, the second ahead
@@ -20,6 +20,7 @@ struct Water {
     sea: vec4<f32>,              // share of coral on the lagoon floor, reach of the sea shoreward, 1 for cold green water over dark rock, 1 when the live water has a mesh of its own
     bed: vec4<f32>,              // where the reef's slope starts and how long it is, in depths; slope further out; speed of the board through the water
     run: vec4<f32>,              // on the live water: which way the board points (column, row), and how far it has come, m
+    sun: vec4<f32>,              // where the sun stands
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> w: Water;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> points: array<vec4<f32>>; // x, y, u, v
@@ -46,6 +47,7 @@ struct Out {
     @location(7) @interpolate(flat) own: u32, // 1 on the live water's own mesh
     @location(5) live: vec3<f32>,      // column, row on the live grid, also outside it; 1 where it applies
     @location(10) tip: f32,            // 1 at the edge of the falling lip
+    @location(11) shaded: f32,         // 1 where the lip hanging over it keeps off the sun
     @location(9) form: vec3<f32>,      // normal of the big shapes alone
     @location(8) sea: vec4<f32>,       // share of the wind chop, 1 under a lip that is coming down, foam left behind by broken waves, steepness
 }
@@ -84,10 +86,16 @@ fn edge(z: f32) -> f32 {
     let i = u32(f);
     return mix(reef[i], reef[i + 1u], f - f32(i));
 }
-fn to_x(k: u32, x: f32, row: f32, r: f32) -> f32 {
+fn to_x(k: u32, x: f32, row: f32, r: f32, e: f32) -> f32 {
     let v = w.waves[k];
     let speed = select(v.b.y, v.b.x, row < r);
-    return (x - v.x.x) * w.q.w * v.a.y + v.x.x * w.q.w + (row - r) * w.p.w * w.p.z * sqrt(v.a.y) * speed;
+    // outside the solved rows a large wave eases to the speed of the others (Reef::run_on)
+    let easy = 1.0 / sqrt(v.x.w);
+    let ease = select(80.0, 120.0, row < r);
+    let eased = (1.0 - exp(-abs(row - r) / ease)) * sign(row - r) * (1.0 - easy);
+    let run = (row - r) * easy + ease * eased;
+    let straight = min(eased, 0.0) * e;
+    return (x - v.x.x) * w.q.w * v.a.y + v.x.z + run * w.p.w * w.p.z * sqrt(v.a.y) * speed + straight + e;
 }
 fn even_row(k: u32, z: f32, e: f32) -> f32 {
     let v = w.waves[k];
@@ -103,8 +111,9 @@ fn row_of(k: u32, z_in: f32, e: f32, spacing: f32) -> f32 {
     let v = w.waves[k];
     let row = even_row(k, z, e);
     // broken water is ragged along the crest (as Reef::row_at), as finely as the mesh allows
-    let rag = 2.6 * sin(z * 1.9) * carried(1.9, spacing) + 1.6 * sin(z * 4.3 + 1.0) * carried(4.3, spacing)
-            + 2.2 * sin(z * 0.83 + 2.0) * carried(0.83, spacing);
+    let g = v.x.w;
+    let rag = 2.6 * sin(z / g * 1.9) * carried(1.9 / g, spacing) + 1.6 * sin(z / g * 4.3 + 1.0) * carried(4.3 / g, spacing)
+            + 2.2 * sin(z / g * 0.83 + 2.0) * carried(0.83 / g, spacing);
     return row + rag * smoothstep(v.x.y, v.x.y + 24.0, row);
 }
 // Steady (Reef::steady) and not ragged: any jerk here shakes the seam between two waves,
@@ -113,7 +122,17 @@ fn crest_x(k: u32, z: f32, e: f32) -> f32 {
     let row = even_row(k, z, e);
     let r = clamp(row, 0.0, w.waves[k].b.w);
     let i = u32(w.waves[k].a.x) * u32(w.q.z) + u32(r);
-    return to_x(k, mix(crest[i], crest[i + 1u], fract(r)), row, r) + e;
+    return to_x(k, mix(crest[i], crest[i + 1u], fract(r)), row, r, e);
+}
+
+// How many of the `gap` metres of sea between this wave and wave k are this one's: half. But the bore of a
+// large wave runs down a smaller one on the reef flat, and swallows it rather than lose its front.
+fn sea_share(k: u32, gap: f32) -> f32 {
+    let mine = pow(w.waves[0].x.w, 4.0);
+    let all = mine + pow(w.waves[k].x.w, 4.0);
+    let near = 1.0 - smoothstep(20.0, 70.0, gap);
+    let more = (mine / all - 0.5) * near; // the other has as much less, so that no gap opens
+    return gap * (0.5 + more) + 24.0 * more;
 }
 
 // Foam that broken wave k has left on the water at x: fresh just behind the bore, then thinning out.
@@ -123,7 +142,7 @@ fn wake(k: u32, x: f32, z: f32, e: f32) -> f32 {
     if v.a.x < 0.0 || v.b.w < v.x.y { return 0.0; }
     let row = even_row(k, z, e);
     if row < v.x.y { return 0.0; }
-    let broke = to_x(k, crest[u32(v.a.x) * u32(w.q.z) + u32(v.x.y)], v.x.y, v.x.y) + e
+    let broke = to_x(k, crest[u32(v.a.x) * u32(w.q.z) + u32(v.x.y)], v.x.y, v.x.y, e)
               + 5.0 * sin(z * 0.113) + 3.5 * sin(z * 0.29 + 1.0); // some break a little early, some late
     let age = (crest_x(k, z, e) - x) / v.b.y;
     let worn = max(row - v.b.w, 0.0) * w.p.w * w.p.z;
@@ -165,8 +184,8 @@ fn surf_at(i_in: i32, z: f32, e: f32, row: f32) -> Surf {
     if i == n - 1 { far = w.sea.y; }
     var o: Surf;
     o.white = x.y;
-    o.p = vec3<f32>(to_x(0u, p.x, row, r) + e + far, p.y * w.q.w * w.waves[0].a.y * w.waves[0].b.z * die, z);
-    o.label = to_x(0u, x.x, row, r) + e + far;
+    o.p = vec3<f32>(to_x(0u, p.x, row, r, e) + far, p.y * w.q.w * w.waves[0].a.y * w.waves[0].b.z * die, z);
+    o.label = to_x(0u, x.x, row, r, e) + far;
     o.foam = x.y * die * step(w.q.x, w.waves[0].b.w);
     o.vel = q.zw * w.q.w / w.p.z * sqrt(w.waves[0].a.y) * w.waves[0].b.z * die;
     let land = w.waves[0].x.y;
@@ -265,6 +284,7 @@ fn between(a: Out, b: Out, f: f32) -> Out {
     o.sea = mix(a.sea, b.sea, f);
     o.form = mix(a.form, b.form, f);
     o.tip = mix(a.tip, b.tip, f);
+    o.shaded = mix(a.shaded, b.shaded, f);
     return o;
 }
 // The sea without the live water: profile point i at z.
@@ -282,6 +302,7 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     let flat = along.x / max(length(along), 1e-4);
     let land = w.waves[0].x.y;
     let breaks = step(land, w.waves[0].b.w);
+    let big = w.waves[0].x.w;
     let row = even_row(0u, z, edge(z));
     // As the lip lands the points of the outline take new places within a few rows, and what is between
     // two rows is straight: kinks along its edge. Average them over a short stretch of the crest.
@@ -303,9 +324,14 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
         let a1 = surf(i + 7, z, spacing).p;
         let b0 = surf(i - 14, z, spacing).p;
         let b1 = surf(i + 14, z, spacing).p;
-        let c0 = surf(i, z - 0.7, spacing).p;
-        let c1 = surf(i, z + 0.7, spacing).p;
-        let body = (p.y + a0.y + a1.y + b0.y + b1.y + c0.y + c1.y) / 7.0;
+        let c0 = surf(i, z - 0.7 * big, spacing).p;
+        let c1 = surf(i, z + 0.7 * big, spacing).p;
+        var body = (p.y + a0.y + a1.y + b0.y + b1.y + c0.y + c1.y) / 7.0;
+        if big > 1.0 {
+            // the splash of a large wave towers for longer: round it over more of the crest
+            let d = (surf(i, z - 1.9 * big, spacing).p.y + surf(i, z + 1.9 * big, spacing).p.y + surf(i - 9, z - 1.3 * big, spacing).p.y + surf(i + 9, z + 1.3 * big, spacing).p.y) / 4.0;
+            body = mix(body, d, 0.5 * smoothstep(1.0, 1.4, big));
+        }
         p.y += (body + 0.35 * tanh((p.y - body) / 0.35) - p.y) * burst;
         p.x += ((a0.x + a1.x + c0.x + c1.x) / 4.0 - p.x) * 0.7 * burst; // slices that run early or late would fold it
         let broad = normalize(cross(c1 - c0, a1 - a0 + b1 - b0));
@@ -318,8 +344,8 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     let me = crest_x(0u, z, e);
     var hi = 1e6;
     var lo = -1e6;
-    if w.waves[1].a.x >= 0.0 { hi = 0.5 * (me + crest_x(1u, z, e)) + 2.0; }
-    if w.waves[2].a.x >= 0.0 { lo = 0.5 * (me + crest_x(2u, z, e)) - 2.0; }
+    if w.waves[1].a.x >= 0.0 { hi = me + sea_share(1u, crest_x(1u, z, e) - me) + 2.0; }
+    if w.waves[2].a.x >= 0.0 { lo = me - sea_share(2u, me - crest_x(2u, z, e)) - 2.0; }
     let inside = min(p.x - lo, hi - p.x);
     p.x = clamp(p.x, lo, max(lo, hi));
     let seam = smoothstep(0.0, 12.0, inside);
@@ -360,6 +386,11 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
         let f = drifting(p.xy, drift.xy, -0.8);
         let lump = mix(mix(lumps(vec2<f32>(f.near, z)), lumps(vec2<f32>(f.far, z)), f.mix), lumps(vec2<f32>(s.label, z)), drift.z);
         p += (n * 0.75 + vec3<f32>(0.15, 0.5, 0.0)) * lump * white * 0.75;
+        if big > 1.0 {
+            // and has larger billows the larger the wave
+            let q = vec2<f32>(mix(f.near, f.far, f.mix), z) / (1.6 * big);
+            p += (n * 0.6 + vec3<f32>(0.10, 0.6, 0.0)) * lumps(q + 5.7) * white * 1.1 * (big - 1.0) * smoothstep(0.0, 0.25, p.y / w.q.w / big);
+        }
     }
     o.world = p;
     o.normal = n;
@@ -375,6 +406,20 @@ fn corner(i: i32, z: f32, spacing: f32) -> Out {
     if falling > 0.0 && spacing < 2.5 {
         let ahead = surf(i, z, spacing).p.x - max(surf(i - 5, z, spacing).p.x, surf(i + 5, z, spacing).p.x);
         o.tip = falling * smoothstep(-0.38, 0.30, ahead / w.waves[0].a.y);
+    }
+    // The hollow wall is a mirror bent round the tube, and would draw the sun as a line along it. But much of
+    // it lies in the shade of the lip: does the way to the sun cross the outline between here and the crest?
+    o.shaded = 0.0;
+    if breaks * step(w.q.x - 4.0, row) * step(row, land + 4.0) > 0.0 && n.y < 0.6 && spacing < 2.5 {
+        let sun = w.sun.xy;
+        let here = surf(i - 6, z, spacing).p.xy - s.p.xy;
+        var last = sun.x * here.y - sun.y * here.x;
+        for (var k = 1; k < 13; k++) {
+            let q = surf(i - 6 - k * 9, z, spacing).p.xy - s.p.xy;
+            let side = sun.x * q.y - sun.y * q.x;
+            if side * last < 0.0 && dot(q, sun) > 0.0 { o.shaded = 1.0; break; }
+            last = side;
+        }
     }
     let throwing = smoothstep(w.q.x + 4.0, mix(w.q.x, w.waves[0].x.y, 0.6), even_row(0u, z, e)) * step(w.waves[0].x.y, w.waves[0].b.w);
     o.sea = vec4<f32>(calm, throwing * hollow, max(wake(0u, p.x, z, e), max(wake(1u, p.x, z, e), wake(3u, p.x, z, e))), 1.0 - smoothstep(0.45, 0.9, n.y));
@@ -551,11 +596,22 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let d = (r1 * 0.155 + r2 * 0.12) * gust * (1.0 - 0.5 * lip) * (1.0 - 0.40 * smoothstep(0.05, 0.6, in.sea.w)) / (1.0 + dist * 0.005);
     let chop = chop_at(in.world.xz, foot);
     n = normalize(n - vec3<f32>(chop.x, 0.0, chop.y) * calm);
-    n = normalize(n - T * d.x - B * d.y);
+    // a large face carries the wind's bumps up with it, drawn out into ribs
+    var ribs = vec2<f32>(0.0);
+    let large = clamp(w.waves[0].x.w - 1.0, 0.0, 1.0) * smoothstep(0.03, 0.35, in.sea.w) * (1.0 - lip) * trust;
+    if large > 0.01 {
+        let q = in.uv * vec2<f32>(0.030, 0.052);
+        ribs = ((tex(q + time * vec2<f32>(0.004, 0.006)).ba * 2.0 - 1.0) * 0.16 + (tex(q.yx * 2.3 - time * vec2<f32>(0.009, 0.005)).ba * 2.0 - 1.0) * 0.10) * large;
+    }
+    n = normalize(n - T * (d.x + ribs.x) - B * (d.y + ribs.y));
     // Slopes too fine to see one by one blur what the water mirrors: those left out above, and those
     // that differ from pixel to pixel, which would glitter.
     let uneven = dot(dpdx(n), dpdx(n)) + dot(dpdy(n), dpdy(n));
-    let rough = sqrt(min(0.35 * uneven, 0.07) + (chop.z * calm + 0.011 * smoothstep(0.015, 0.5, foot)) * gust);
+    // On a steep face `foot` is what the pixel spans sideways only, so there it goes by its whole width. Without
+    // this a hollow wall mirrors the sun as one hard line.
+    let span = max(length(px), length(py));
+    let steep_rough = 0.020 * smoothstep(0.02, 0.22, span) * smoothstep(0.05, 0.5, in.sea.w) * (1.0 - lip);
+    let rough = sqrt(min(0.35 * uneven, 0.07) + (chop.z * calm + 0.011 * smoothstep(0.015, 0.5, foot)) * gust + steep_rough);
     var live_foam = 0.0;
     if live > 0.0 {
         let c = in.live.xy;
@@ -675,7 +731,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     var col = mix(body, min(mirror, vec3<f32>(6.0)), fres);
     let H = normalize(V + sun_dir());
     let gloss = 700.0 / (1.0 + 350.0 * rough * rough);
-    col += lit_by_sun * SUN_COLOR * pow(max(dot(n, H), 0.0), gloss) * gloss / 140.0 * step(0.0, dot(n, sun_dir())) * (1.0 - thin) * (1.0 - lip);
+    col += lit_by_sun * SUN_COLOR * pow(max(dot(n, H), 0.0), gloss) * gloss / 140.0 * step(0.0, dot(n, sun_dir())) * (1.0 - thin) * (1.0 - lip) * (1.0 - clamp(in.shaded, 0.0, 1.0));
 
     // Foam is lit by its lumps, worked out for every pixel as the mesh is too coarse for them, and by
     // the heaps of bubbles on them. The hollows between lie in their own shade.

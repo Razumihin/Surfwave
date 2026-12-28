@@ -5,7 +5,7 @@ use surfwave_sim::{surf::LINEUP_WAIT, surfer::{Keys, Stage}};
 
 pub const LYING: &str = "SPACE catch the next wave   W out to sea   S to the beach   A/D along the reef   Shift duck dive";
 pub const RIDING: &str = "A/D surfer's left/right: tap to shift line, hold to carve   W/S weight front/back   Shift crouch, release to pump";
-pub const HELP: &str = "P watch the autopilot   C camera   N next set wave   V scenery   L wave lab   1-3 measured swell   4-6 ideal swell   Tab pause   Esc menu (place)";
+pub const HELP: &str = "P watch the autopilot   C camera   N next set wave   V scenery   L wave lab   1-3 measured swell   4-7 ideal swell   Tab pause   Esc menu (place)";
 
 /// Fly over the scenery while the surfer waits; the next good wave comes after it.
 pub fn tour(s: &mut Session) {
