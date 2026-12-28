@@ -4,13 +4,15 @@
 //! minute, saving a picture every few seconds; --play <dir> does so from the keyboard: catches a wave, comes off, goes again from there, paddles about and goes back to the peak; --horizon <dir> looks all round from low and high
 //! viewpoints, saves the pictures and quits; --tour <dir> does so along the flight over the scenery; --falls <dir> comes off the board in several ways, five pictures a second; --menu <dir> does the same with the start menu; --bench prints frame and graphics card times
 //! without vsync and quits, of riding or with --flight of the flight over the scenery; --swell <n> picks the starting swell and with it the place, --place <n>
-//! another place; --left surfs the lefts; --surfer man|woman picks who surfs.
+//! another place; --left surfs the lefts; --pad makes --play use a game controller that is not there; --surfer man|woman picks who surfs.
 mod control;
 mod cumulus;
 mod lab;
 mod lens;
 mod menu;
 mod noise;
+mod orbit;
+mod pad;
 mod place;
 mod rider;
 mod scenery;
@@ -78,6 +80,8 @@ struct TestRun {
     falls: Option<PathBuf>,
     /// Play from the keyboard, with two pictures a second.
     play: Option<PathBuf>,
+    /// ...or from a controller.
+    pad: bool,
     /// Work the start menu from the keyboard.
     menu: Option<PathBuf>,
     clock: f32,
@@ -89,7 +93,7 @@ struct TestRun {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let after = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-    let test = TestRun { shots: after("--shots").map(PathBuf::from), scenes: after("--scenes").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(), least: after("--least").and_then(|h| h.parse().ok()).unwrap_or(0.0), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), play: after("--play").map(PathBuf::from), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
+    let test = TestRun { shots: after("--shots").map(PathBuf::from), scenes: after("--scenes").map(|s| s.split(',').map(String::from).collect()).unwrap_or_default(), least: after("--least").and_then(|h| h.parse().ok()).unwrap_or(0.0), live: after("--live").map(PathBuf::from), horizon: after("--horizon").map(PathBuf::from), tour: after("--tour").map(PathBuf::from), falls: after("--falls").map(PathBuf::from), menu: after("--menu").map(PathBuf::from), play: after("--play").map(PathBuf::from), pad: args.iter().any(|a| a == "--pad"), bench: args.iter().any(|a| a == "--bench"), flight: args.iter().any(|a| a == "--flight"), ..default() };
     let swell = after("--swell").and_then(|s| s.parse().ok()).unwrap_or(3);
     let place = after("--place").and_then(|s| s.parse::<usize>().ok()).filter(|p| *p < place::PLACES.len());
     let watch = test.bench || test.shots.is_some() || test.falls.is_some() || test.live.is_some() || test.horizon.is_some() || test.tour.is_some() || test.menu.is_some() || test.play.is_some();
@@ -119,10 +123,10 @@ fn main() {
         .insert_resource(ClearColor(Color::BLACK))
         .insert_resource(Session { place: place.or(place::of(&surf, swell)).unwrap_or(0), surf, autopilot: watch && !play, paused: false, camera: if watch && !play { 0 } else { 1 }, input: Keys::default(), tour: None, lab: false, pace: 1.0, mode: Mode::Free, who, fitting: false })
         .insert_resource(test)
-        .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, wet::WetPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin))
+        .add_plugins((sky::SkyPlugin, lens::LensPlugin, water::WaterPlugin, world::WorldPlugin, wet::WetPlugin, rider::RiderPlugin, view::ViewPlugin, lab::LabPlugin, menu::MenuPlugin, pad::PadPlugin))
         .add_systems(Startup, move |mut s: ResMut<Session>| if !watch || menu { menu::open(&mut s) })
         .add_systems(Update, (control::keys, test_run, advance).chain())
-        .add_systems(PreUpdate, (work_menu, play_keys).after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, (work_menu, play_keys).after(bevy::input::InputSystems).before(pad::read))
         .add_systems(PostUpdate, look_round.before(TransformSystems::Propagate));
     if bench {
         app.add_plugins(RenderDiagnosticsPlugin);
@@ -145,13 +149,14 @@ fn advance(mut s: ResMut<Session>, time: Res<Time>, test: Res<TestRun>) {
     }
 }
 
-fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, time: Res<Time<Real>>, gpu: Res<DiagnosticsStore>, mut exit: MessageWriter<AppExit>) {
+fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, time: Res<Time<Real>>, gpu: Res<DiagnosticsStore>, mut orbit: ResMut<orbit::Orbit>, mut exit: MessageWriter<AppExit>) {
     t.frame += 1;
     if let Some(dir) = t.shots.clone() {
         const EVERY: u32 = 80;
-        const SCENES: [(&str, usize); 23] =
+        const SCENES: [(&str, usize); 27] =
             [("sit", 0), ("sitclose", 5), ("paddle", 0), ("paddleclose", 5), ("glide", 5), ("popup1", 5), ("popup2", 5), ("front", 0), ("chase", 1), ("tube", 2), ("drone", 3), ("close", 5), ("carve", 5), ("dive", 5), ("boat", 4),
-             ("impact", view::INSPECT), ("curtain", view::INSPECT + 1), ("bore", view::INSPECT + 2), ("above", view::INSPECT + 3), ("air", 5), ("airfront", 0), ("airchase", 1), ("landing", 5)];
+             ("impact", view::INSPECT), ("curtain", view::INSPECT + 1), ("bore", view::INSPECT + 2), ("above", view::INSPECT + 3), ("air", 5), ("airfront", 0), ("airchase", 1), ("landing", 5),
+             ("round1", 1), ("round2", 1), ("round3", 0), ("roundtube", 2)];
         let warm = 60; // let pipelines compile
         if t.frame < warm {
             return;
@@ -225,6 +230,17 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
                 _ => None,
             };
             surf.advance(dt, keys);
+        }
+        // as if turned with the mouse
+        let turn = match name {
+            "round1" => (1.5, 0.2),
+            "round2" => (3.0, 0.1),
+            "round3" => (-0.9, 1.0),
+            "roundtube" => (0.7, 0.2),
+            _ => (0.0, 0.0),
+        };
+        if phase > 1 && turn != (0.0, 0.0) {
+            orbit.set(turn.0, turn.1);
         }
         if phase == frames + 2 {
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(dir.join(format!("{name}.png"))));
@@ -336,9 +352,12 @@ fn test_run(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessio
 }
 
 /// `--play`: presses the keys of a short session, by what has happened so far, and takes two pictures a second.
-fn play_keys(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, mut k: ResMut<ButtonInput<KeyCode>>, time: Res<Time<Real>>, mut step: Local<(usize, f32)>, mut worst: Local<f32>, mut exit: MessageWriter<AppExit>) {
+fn play_keys(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Session>, mut k: ResMut<ButtonInput<KeyCode>>, mut pads: Query<&mut Gamepad>, time: Res<Time<Real>>, mut step: Local<(usize, f32)>, mut worst: Local<f32>, mut exit: MessageWriter<AppExit>) {
     let Some(dir) = t.play.clone() else { return };
     t.frame += 1;
+    if t.pad && t.frame == 1 {
+        commands.spawn((Name::new("nobody's hands"), Gamepad::default()));
+    }
     if t.frame < 120 {
         return; // let pipelines compile
     }
@@ -367,7 +386,25 @@ fn play_keys(mut commands: Commands, mut t: ResMut<TestRun>, mut s: ResMut<Sessi
     if step.0 == 5 && done || step.0 == 9 && s.surf.riding() {
         s.surf.surfer.balance = -1.0;
     }
-    if done {
+    // the keys as buttons and stick
+    let mine = if t.pad { pads.iter_mut().find(|g| g.vendor_id().is_none()) } else { None };
+    if let Some(mut g) = mine {
+        let button = match key {
+            Some(KeyCode::Space) if s.surf.riding() => Some(GamepadButton::East),
+            Some(KeyCode::Space) => Some(GamepadButton::South),
+            Some(KeyCode::KeyN) => Some(GamepadButton::North),
+            _ => None,
+        };
+        for b in [GamepadButton::East, GamepadButton::South, GamepadButton::North] {
+            if button == Some(b) && !done { g.digital_mut().press(b) } else { g.digital_mut().release(b) }
+        }
+        let (x, y) = if done { (0.0, 0.0) } else { (if key == Some(KeyCode::KeyA) { -1.0 } else { 0.0 }, if key == Some(KeyCode::KeyS) { -1.0 } else { 0.0 }) };
+        g.analog_mut().set(GamepadAxis::LeftStickX, x);
+        g.analog_mut().set(GamepadAxis::LeftStickY, y);
+        if done {
+            *step = (step.0 + 1, 0.0);
+        }
+    } else if done {
         if let Some(key) = key { k.release(key) }
         *step = (step.0 + 1, 0.0);
     } else if let Some(key) = key.filter(|key| !k.pressed(*key)) {

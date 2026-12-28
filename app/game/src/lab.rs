@@ -43,7 +43,7 @@ struct Lab {
 }
 
 #[derive(Component)]
-struct Panel;
+pub struct Panel;
 #[derive(Component)]
 struct Track(usize);
 #[derive(Component)]
@@ -65,6 +65,7 @@ fn setup(mut commands: Commands) {
     commands
         .spawn((
             Panel,
+            RelativeCursorPosition::default(),
             Visibility::Hidden,
             BackgroundColor(Color::srgba(0.02, 0.07, 0.10, 0.72)),
             Node { position_type: PositionType::Absolute, left: px(16), top: px(16), width: px(372), padding: UiRect::all(px(16)), flex_direction: FlexDirection::Column, row_gap: px(9), border_radius: BorderRadius::all(px(8)), ..default() },
@@ -88,7 +89,7 @@ fn setup(mut commands: Commands) {
                 });
             }
             p.spawn((Note, text("", 13.0, 0.9)));
-            p.spawn(text("Drag or arrow keys    L: surf it    R: reset", 12.0, 0.75));
+            p.spawn(text("Drag, arrow keys or stick    L or A: surf it    R: reset", 12.0, 0.75));
         });
 }
 
